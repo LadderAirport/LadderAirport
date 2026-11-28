@@ -337,6 +337,8 @@ export interface NodeInboundAttachment extends InboundConfig {
   public_port?: number
   frp_enabled: boolean
   frpc_config: string
+  /** Optional per-inbound host NIC for sing-box direct bind_interface; empty inherits node egress_interface. */
+  egress_interface?: string
 }
 
 export interface NodeInboundBinding {
@@ -345,6 +347,7 @@ export interface NodeInboundBinding {
   public_port?: number
   frp_enabled?: boolean
   frpc_config?: string
+  egress_interface?: string
 }
 
 export interface Field {

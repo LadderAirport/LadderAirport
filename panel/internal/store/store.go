@@ -587,6 +587,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE node_inbounds ADD COLUMN public_port INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE node_inbounds ADD COLUMN frp_enabled INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE node_inbounds ADD COLUMN frpc_config TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE node_inbounds ADD COLUMN egress_interface TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE settings ADD COLUMN public_base_url TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE settings ADD COLUMN chain_subscription_migrated INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE settings ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1`,
@@ -1607,9 +1608,10 @@ func (s *Store) SetNodeInboundBindings(nodeID string, bindings []NodeInboundBind
 		if pubPort < 0 || pubPort > 65535 {
 			return fmt.Errorf("入站 %s 的公网端口超出有效范围：%d", iid, pubPort)
 		}
+		egressIface := strings.TrimSpace(b.EgressInterface)
 		if _, err := tx.Exec(
-			`INSERT INTO node_inbounds (node_id, inbound_id, public_address, public_port, frp_enabled, frpc_config) VALUES (?, ?, ?, ?, ?, ?)`,
-			nodeID, iid, pubAddr, pubPort, b.FRPEnabled, b.FRPCConfig,
+			`INSERT INTO node_inbounds (node_id, inbound_id, public_address, public_port, frp_enabled, frpc_config, egress_interface) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			nodeID, iid, pubAddr, pubPort, b.FRPEnabled, b.FRPCConfig, egressIface,
 		); err != nil {
 			return fmt.Errorf("关联入站失败：%w", err)
 		}
@@ -1659,7 +1661,8 @@ func (s *Store) ListInboundsForNode(nodeID string) ([]InboundConfig, error) {
 func (s *Store) ListNodeInboundAttachments(nodeID string) ([]NodeInboundAttachment, error) {
 	rows, err := s.db.Query(`
 		SELECT i.id, i.name, i.protocol, i.params_json, i.enabled, i.created_at_unix, i.updated_at_unix,
-			COALESCE(ni.public_address, ''), COALESCE(ni.public_port, 0), ni.frp_enabled, ni.frpc_config
+			COALESCE(ni.public_address, ''), COALESCE(ni.public_port, 0), ni.frp_enabled, ni.frpc_config,
+			COALESCE(ni.egress_interface, '')
 		FROM inbounds i
 		INNER JOIN node_inbounds ni ON ni.inbound_id = i.id
 		WHERE ni.node_id = ?
@@ -1691,7 +1694,8 @@ func (s *Store) GetNodeInboundAttachment(nodeID, inboundID string) (*NodeInbound
 func (s *Store) ListAllNodeInboundAttachments() (map[string][]NodeInboundAttachment, error) {
 	rows, err := s.db.Query(`
 		SELECT ni.node_id, i.id, i.name, i.protocol, i.params_json, i.enabled, i.created_at_unix, i.updated_at_unix,
-			COALESCE(ni.public_address, ''), COALESCE(ni.public_port, 0), ni.frp_enabled, ni.frpc_config
+			COALESCE(ni.public_address, ''), COALESCE(ni.public_port, 0), ni.frp_enabled, ni.frpc_config,
+			COALESCE(ni.egress_interface, '')
 		FROM inbounds i
 		INNER JOIN node_inbounds ni ON ni.inbound_id = i.id
 		ORDER BY ni.node_id, i.created_at_unix ASC`)
@@ -1707,7 +1711,7 @@ func (s *Store) ListAllNodeInboundAttachments() (map[string][]NodeInboundAttachm
 		var enabled, frpEnabled int
 		if err := rows.Scan(
 			&nodeID, &a.ID, &a.Name, &a.Protocol, &paramsJSON, &enabled, &a.CreatedAtUnix, &a.UpdatedAtUnix,
-			&a.PublicAddress, &a.PublicPort, &frpEnabled, &a.FRPCConfig,
+			&a.PublicAddress, &a.PublicPort, &frpEnabled, &a.FRPCConfig, &a.EgressInterface,
 		); err != nil {
 			return nil, fmt.Errorf("读取节点入站关联失败：%w", err)
 		}
@@ -1733,7 +1737,7 @@ func scanNodeInboundAttachments(rows *sql.Rows) ([]NodeInboundAttachment, error)
 		var enabled, frpEnabled int
 		err := rows.Scan(
 			&a.ID, &a.Name, &a.Protocol, &paramsJSON, &enabled, &a.CreatedAtUnix, &a.UpdatedAtUnix,
-			&a.PublicAddress, &a.PublicPort, &frpEnabled, &a.FRPCConfig,
+			&a.PublicAddress, &a.PublicPort, &frpEnabled, &a.FRPCConfig, &a.EgressInterface,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("读取节点入站关联失败：%w", err)

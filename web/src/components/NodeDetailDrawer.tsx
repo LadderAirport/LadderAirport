@@ -346,6 +346,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
           public_port: item.public_port || 0,
           frp_enabled: item.frp_enabled || false,
           frpc_config: frpcDraft(item.frpc_config || ''),
+          egress_interface: item.egress_interface || '',
         }
       }
       const tlsResults = await Promise.all(
@@ -525,7 +526,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
     setInboundNAT((current) => {
       const next = { ...current }
       if (next[inboundId]) delete next[inboundId]
-      else next[inboundId] = { public_address: '', public_port: 0, frp_enabled: false, frpc_config: '' }
+      else next[inboundId] = { public_address: '', public_port: 0, frp_enabled: false, frpc_config: '', egress_interface: '' }
       return next
     })
   }
@@ -582,6 +583,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
           public_port: Number(nat.public_port) || undefined,
           frp_enabled: nat.frp_enabled,
           frpc_config: nat.frp_enabled ? nat.frpc_config.trim() : '',
+          egress_interface: nat.egress_interface.trim() || undefined,
         }
       },
     )
@@ -1052,6 +1054,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
                     tlsBusy={tlsBusy}
                     editPublic={editPublic}
                     nodeAddress={node.address}
+                    ifaces={ifaces}
                     toggleInbound={toggleInbound}
                     updateInboundNAT={updateInboundNAT}
                     setTLSBindings={setTLSBindings}

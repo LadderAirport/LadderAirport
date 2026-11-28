@@ -48,3 +48,14 @@ func TestClientReusesTLSConnection(t *testing.T) {
 		t.Fatalf("new TLS connections = %d, want 1 (keep-alive reuse)", got)
 	}
 }
+
+func TestTransportBindInterfaceInvalidErrors(t *testing.T) {
+	tr := NewTransportWithOptions(TransportOptions{
+		BindInterface: "ladder-nonexistent-if0",
+	})
+	client := &http.Client{Timeout: RequestTimeout, Transport: tr}
+	_, err := client.Get("http://127.0.0.1:1/healthz")
+	if err == nil {
+		t.Fatal("expected dial error when binding to nonexistent interface")
+	}
+}

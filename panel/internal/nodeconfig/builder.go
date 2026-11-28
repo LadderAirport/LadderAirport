@@ -47,12 +47,23 @@ func (b *Builder) BuildWithChains(nodeID string, chains []store.ProxyChain) (Res
 	if err != nil {
 		return Result{}, err
 	}
-	inbounds, err := b.Store.ListInboundsForNode(nodeID)
+	attachments, err := b.Store.ListNodeInboundAttachments(nodeID)
 	if err != nil {
 		return Result{}, err
 	}
+	inbounds := make([]store.InboundConfig, 0, len(attachments))
+	inboundEgress := map[string]string{}
+	isAndroid := strings.EqualFold(strings.TrimSpace(node.ClientType), "android")
+	for _, att := range attachments {
+		inbounds = append(inbounds, att.EffectiveInbound())
+		if !isAndroid {
+			if iface := strings.TrimSpace(att.EgressInterface); iface != "" {
+				inboundEgress[att.ID] = iface
+			}
+		}
+	}
 	bindInterface := strings.TrimSpace(node.EgressInterface)
-	if strings.EqualFold(strings.TrimSpace(node.ClientType), "android") {
+	if isAndroid {
 		// Android node builds cannot bind a chosen NIC. Omit the field here
 		// so a pushed config does not fail dial; the agent also strips it.
 		bindInterface = ""
@@ -71,6 +82,7 @@ func (b *Builder) BuildWithChains(nodeID string, chains []store.ProxyChain) (Res
 	}
 	convertOpts := converter.ConvertOptions{
 		BindInterface: bindInterface,
+		InboundEgress: inboundEgress,
 		AllowEmpty:    true,
 		Outbounds:     chainOutbounds,
 		RouteRules:    routeRules,

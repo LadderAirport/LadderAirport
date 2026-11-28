@@ -232,3 +232,73 @@ func TestBuildIncludesGlobalRouteRules(t *testing.T) {
 		t.Fatalf("final = %v", route["final"])
 	}
 }
+
+func TestBuildPerInboundEgressOverridesNodeAndGlobalDirect(t *testing.T) {
+	st := openRouteRuleStore(t)
+	node := &store.Node{Name: "multi-nic", Address: "192.0.2.20", GRPCPort: 50051, Status: "online", EgressInterface: "eth0"}
+	if err := st.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	inA := &store.InboundConfig{
+		Name: "ss-a", Protocol: "shadowsocks", Enabled: true,
+		Params: map[string]any{"port": 13001, "method": "aes-128-gcm", "password": "pw-a"},
+	}
+	inB := &store.InboundConfig{
+		Name: "ss-b", Protocol: "shadowsocks", Enabled: true,
+		Params: map[string]any{"port": 13002, "method": "aes-128-gcm", "password": "pw-b"},
+	}
+	if err := st.CreateInbound(inA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateInbound(inB); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetNodeInboundBindings(node.ID, []store.NodeInboundBinding{
+		{InboundID: inA.ID, EgressInterface: "eth1"},
+		{InboundID: inB.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan := &store.RoutePlan{
+		Name: "g-direct", Scope: "global", Enabled: true,
+		Rules: []store.RoutePlanRule{
+			{MatchType: "domain_suffix", MatchValue: "example.com", Action: "direct", Enabled: true},
+		},
+	}
+	if err := st.CreateRoutePlan(plan); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Builder{Store: st}).Build(node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(result.JSON), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	outbounds := cfg["outbounds"].([]any)
+	if len(outbounds) != 2 {
+		t.Fatalf("outbounds = %v, want 2", outbounds)
+	}
+	ob0 := outbounds[0].(map[string]any)
+	ob1 := outbounds[1].(map[string]any)
+	if ob0["tag"] != "direct" || ob0["bind_interface"] != "eth0" {
+		t.Fatalf("ob0 = %v", ob0)
+	}
+	if ob1["tag"] != "direct-iface-eth1" || ob1["bind_interface"] != "eth1" {
+		t.Fatalf("ob1 = %v", ob1)
+	}
+	route := cfg["route"].(map[string]any)
+	rules := route["rules"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("rules = %v, want 2", rules)
+	}
+	first := rules[0].(map[string]any)
+	if first["action"] != "route" || first["outbound"] != "direct-iface-eth1" {
+		t.Fatalf("first rule = %v", first)
+	}
+	second := rules[1].(map[string]any)
+	if second["action"] != "route" || second["outbound"] != "direct" {
+		t.Fatalf("second rule = %v", second)
+	}
+}

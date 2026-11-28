@@ -12,15 +12,18 @@ import type {
   NodeInboundTLSBinding,
   ManagedDomain,
   ProtocolCertificate,
+  NetworkInterface,
 } from '@/api/client'
 
 const TLS_CERT_UNSET = '__unset__'
+const EGRESS_INHERIT_VALUE = '__node_default__'
 
 export interface InboundNATEdit {
   public_address: string
   public_port: number
   frp_enabled: boolean
   frpc_config: string
+  egress_interface: string
 }
 
 export interface NodeInboundsTabProps {
@@ -37,6 +40,7 @@ export interface NodeInboundsTabProps {
   tlsBusy: string
   editPublic: string
   nodeAddress?: string
+  ifaces: NetworkInterface[]
   toggleInbound: (inboundId: string) => void
   updateInboundNAT: (inboundId: string, patch: Partial<InboundNATEdit>) => void
   setTLSBindings: React.Dispatch<React.SetStateAction<Record<string, NodeInboundTLSBinding>>>
@@ -60,6 +64,7 @@ export function NodeInboundsTab({
   tlsBusy,
   editPublic,
   nodeAddress,
+  ifaces,
   toggleInbound,
   updateInboundNAT,
   setTLSBindings,
@@ -227,6 +232,39 @@ export function NodeInboundsTab({
                             )}
                         </code>
                       </div>}
+                      <div className="col-span-1 sm:col-span-2 flex flex-col space-y-1.5">
+                        <span className="text-xs text-muted-foreground">出口网卡（优先于节点默认出口与全局直连规则）</span>
+                        <Select
+                          value={nat?.egress_interface || EGRESS_INHERIT_VALUE}
+                          disabled={busy || inboundsLoading}
+                          onValueChange={(value) =>
+                            updateInboundNAT(inb.id, {
+                              egress_interface: value === EGRESS_INHERIT_VALUE ? '' : value,
+                            })
+                          }
+                        >
+                          <SelectTrigger className="h-8 text-xs">
+                            <SelectValue placeholder="跟随节点默认出口" />
+                          </SelectTrigger>
+                          <SelectContent className="bg-popover border-border">
+                            <SelectItem value={EGRESS_INHERIT_VALUE}>跟随节点默认出口</SelectItem>
+                            {ifaces.map((iface) => {
+                              const ips = iface.addresses && iface.addresses.length > 0 ? ` (${iface.addresses.join(', ')})` : ''
+                              return (
+                                <SelectItem key={iface.name} value={iface.name}>
+                                  {`${iface.name}${ips}`}
+                                </SelectItem>
+                              )
+                            })}
+                            {nat?.egress_interface &&
+                              !ifaces.some((iface) => iface.name === nat.egress_interface) && (
+                                <SelectItem value={nat.egress_interface}>
+                                  {nat.egress_interface}
+                                </SelectItem>
+                              )}
+                          </SelectContent>
+                        </Select>
+                      </div>
 
                       {supportsManagedTLS(inb) && (
                         <div className="col-span-1 sm:col-span-2 space-y-3 rounded-md border border-border bg-background p-3">

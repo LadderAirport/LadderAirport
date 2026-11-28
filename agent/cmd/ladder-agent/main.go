@@ -46,6 +46,7 @@ func main() {
 	uplinkConfig := flag.Duration("uplink-config-interval", 60*time.Second, "uplink 配置拉取间隔")
 	uplinkServeGRPC := flag.Bool("uplink-serve-grpc", false, "uplink 模式下仍监听 gRPC 控制端口以保留 push 能力（默认关闭；push 模式始终监听。也可用环境变量 LADDER_UPLINK_SERVE_GRPC=1）")
 	uplinkWS := flag.Bool("uplink-ws", true, "uplink 模式下建立 WebSocket 实时通道，提供与 push/gRPC 完全对齐的即时操作（默认开启；HTTP 上报/配置拉取/命令队列作为降级回退保留。也可用环境变量 LADDER_UPLINK_WS=0 关闭）")
+	panelInterface := flag.String("panel-interface", "", "Agent 与 Panel 服务端交互使用的出口网卡名（也可用环境变量 LADDER_PANEL_INTERFACE）")
 	showVersion := flag.Bool("version", false, "显示版本后退出")
 	flag.Parse()
 
@@ -68,6 +69,10 @@ func main() {
 	if *token == "" {
 		*token = os.Getenv("LADDER_TOKEN")
 	}
+	if strings.TrimSpace(*panelInterface) == "" {
+		*panelInterface = os.Getenv("LADDER_PANEL_INTERFACE")
+	}
+	*panelInterface = strings.TrimSpace(*panelInterface)
 	if !*uplinkOn {
 		switch strings.ToLower(strings.TrimSpace(os.Getenv("LADDER_UPLINK"))) {
 		case "1", "true", "yes", "on":
@@ -163,7 +168,12 @@ func main() {
 	if *reportAddress != "" {
 		host = *reportAddress
 	}
-	panelHTTP := panelhttp.NewClient()
+	panelHTTP := panelhttp.NewClientWithOptions(panelhttp.TransportOptions{
+		BindInterface: *panelInterface,
+	})
+	if *panelInterface != "" {
+		log.Printf("管理面出口网卡=%s", *panelInterface)
+	}
 	var certManager *managementpki.Manager
 	if serveGRPC || hasTLS {
 		certManager, err = managementpki.New(managementpki.Config{

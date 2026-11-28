@@ -229,8 +229,10 @@ type NodeInboundAttachment struct {
 	// PublicPort is the external NAT-mapped port clients dial.
 	// 0 means use inbound listen port (params.port), then node port_mappings if any.
 	PublicPort int    `json:"public_port"`
-	FRPEnabled bool   `json:"frp_enabled"`
-	FRPCConfig string `json:"frpc_config"`
+	FRPEnabled      bool   `json:"frp_enabled"`
+	FRPCConfig      string `json:"frpc_config"`
+	// EgressInterface overrides node.egress_interface for traffic arriving on this inbound.
+	EgressInterface string `json:"egress_interface"`
 }
 
 // EffectiveInbound overlays node-specific FRP settings without changing the reusable template.
@@ -250,8 +252,9 @@ type NodeInboundBinding struct {
 	InboundID     string `json:"inbound_id"`
 	PublicAddress string `json:"public_address"`
 	PublicPort    int    `json:"public_port"`
-	FRPEnabled    bool   `json:"frp_enabled"`
-	FRPCConfig    string `json:"frpc_config"`
+	FRPEnabled      bool   `json:"frp_enabled"`
+	FRPCConfig      string `json:"frpc_config"`
+	EgressInterface string `json:"egress_interface"`
 }
 
 type InboundConfig struct {

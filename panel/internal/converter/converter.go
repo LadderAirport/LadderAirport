@@ -17,6 +17,10 @@ type ConvertOptions struct {
 	// BindInterface sets sing-box direct outbound bind_interface.
 	// Empty means OS default routing (field omitted).
 	BindInterface string
+	// InboundEgress maps inbound ID to a host NIC name for per-inbound direct
+	// bind_interface routing, taking precedence over node BindInterface and
+	// global route rules.
+	InboundEgress map[string]string
 	// AllowEmpty emits a valid listener-free config (a node with no bindings).
 	AllowEmpty bool
 	// Outbounds are extra tagged outbounds appended after direct, e.g. proxy
@@ -148,6 +152,35 @@ func Convert(inbounds []store.InboundConfig, opts ConvertOptions) ([]byte, error
 		}
 		outbounds = append(outbounds, outbound)
 	}
+	inboundEgressOutbounds := map[string]string{}
+	inboundEgressOrder := []string{}
+	inboundEgressTags := map[string][]string{}
+	defaultIface := strings.TrimSpace(opts.BindInterface)
+	for _, in := range enabled {
+		iface := strings.TrimSpace(opts.InboundEgress[in.ID])
+		if iface == "" || iface == defaultIface {
+			continue
+		}
+		targetTag, ok := inboundEgressOutbounds[iface]
+		if !ok {
+			base := "direct-iface-" + iface
+			targetTag = base
+			for suffix := 2; outboundTags[targetTag]; suffix++ {
+				targetTag = fmt.Sprintf("%s-%d", base, suffix)
+			}
+			outboundTags[targetTag] = true
+			inboundEgressOutbounds[iface] = targetTag
+			outbounds = append(outbounds, map[string]any{
+				"type":           "direct",
+				"tag":            targetTag,
+				"bind_interface": iface,
+			})
+		}
+		if len(inboundEgressTags[targetTag]) == 0 {
+			inboundEgressOrder = append(inboundEgressOrder, targetTag)
+		}
+		inboundEgressTags[targetTag] = append(inboundEgressTags[targetTag], inboundTags[in.ID])
+	}
 	var domainRules []map[string]any
 	var ipRules []map[string]any
 	splitIP := opts.DNS != nil
@@ -187,6 +220,17 @@ func Convert(inbounds []store.InboundConfig, opts ConvertOptions) ([]byte, error
 			})
 		}
 		rules = append(rules, ipRules...)
+	}
+	if len(inboundEgressOrder) > 0 {
+		inboundRules := make([]map[string]any, 0, len(inboundEgressOrder))
+		for _, targetTag := range inboundEgressOrder {
+			inboundRules = append(inboundRules, map[string]any{
+				"inbound":  inboundEgressTags[targetTag],
+				"action":   "route",
+				"outbound": targetTag,
+			})
+		}
+		rules = append(inboundRules, rules...)
 	}
 	if opts.DNS != nil && opts.Sniff {
 		sniff := map[string]any{"action": "sniff"}
