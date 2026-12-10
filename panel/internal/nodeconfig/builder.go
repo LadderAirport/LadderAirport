@@ -651,7 +651,7 @@ func (b *Builder) inboundUsers(nodeID string, inbounds []store.InboundConfig, ch
 		if !in.Enabled {
 			continue
 		}
-		result, ok, err := proxyuser.ServerUsers(in, nodeAdmission, plan.UsersFor(in.ID))
+		result, ok, err := proxyuser.ServerUsers(in, nodeAdmission, plan.UsersForNodeInbound(nodeID, in.ID))
 		if err != nil {
 			return nil, err
 		}

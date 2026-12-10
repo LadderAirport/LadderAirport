@@ -36,6 +36,7 @@ import {
   batchStart,
   batchStop,
   deleteNode,
+  FLEET_EVENTS_URL,
   fleetOverview,
   fleetRefresh,
   getMeta,
@@ -79,10 +80,31 @@ type NodeAction = 'apply' | 'start' | 'stop' | 'probe' | 'install' | 'upgrade' |
 const EMPTY_NODES: Node[] = []
 const METRICS_MAX_AGE_SECONDS = 120
 
+function hasAnyMetrics(node: Node): boolean {
+  return (Number(node.metrics_at_unix) || 0) > 0
+}
+
 function hasFreshMetrics(node: Node): boolean {
   const sampledAt = Number(node.metrics_at_unix) || 0
   if (!isOnlineStatus(node.status) || sampledAt <= 0) return false
   return Math.floor(Date.now() / 1000) - sampledAt <= METRICS_MAX_AGE_SECONDS
+}
+
+function buildFleetSummary(nodes: Node[], refreshedAt: number): FleetOverview {
+  let online = 0
+  let running = 0
+  for (const n of nodes) {
+    if (isOnlineStatus(n.status)) online++
+    if (n.runtime_state === 'running' || n.status === 'running') running++
+  }
+  return {
+    total_nodes: nodes.length,
+    online_nodes: online,
+    offline_nodes: nodes.length - online,
+    running_nodes: running,
+    nodes,
+    refreshed_at: refreshedAt,
+  }
 }
 
 export default function Fleet() {
@@ -95,6 +117,7 @@ export default function Fleet() {
   const [refreshing, setRefreshing] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
   const [auto, setAuto] = useState(true)
+  const [sseConnected, setSseConnected] = useState(false)
   const [view, setView] = useState<ViewMode>(() => {
     const v = localStorage.getItem('fleet-view')
     return v === 'table' ? 'table' : 'cards'
@@ -215,10 +238,6 @@ export default function Fleet() {
   }, [])
 
   useEffect(() => {
-    void loadCached()
-  }, [loadCached])
-
-  useEffect(() => {
     void getMeta()
       .then(setMeta)
       .catch(() => {
@@ -227,12 +246,92 @@ export default function Fleet() {
   }, [])
 
   useEffect(() => {
-    if (!auto) return
-    const t = window.setInterval(() => {
-      void refreshLive({ silent: true, skipIfRunning: true })
-    }, 15000)
-    return () => window.clearInterval(t)
-  }, [auto, refreshLive])
+    if (!auto) {
+      setSseConnected(false)
+      void loadCached()
+      return
+    }
+    if (typeof EventSource === 'undefined') {
+      void loadCached()
+      return
+    }
+    let closed = false
+    const es = new EventSource(FLEET_EVENTS_URL, { withCredentials: true })
+
+    es.onopen = () => {
+      if (!closed) setSseConnected(true)
+    }
+
+    es.addEventListener('snapshot', (event) => {
+      if (closed) return
+      try {
+        const data = JSON.parse((event as MessageEvent<string>).data) as FleetOverview
+        setOv(data)
+        setLoadError('')
+        setLoading(false)
+        setSseConnected(true)
+      } catch {
+        /* ignore malformed frame */
+      }
+    })
+
+    es.addEventListener('node_upsert', (event) => {
+      if (closed) return
+      try {
+        const payload = JSON.parse((event as MessageEvent<string>).data) as {
+          node: Node
+          refreshed_at?: number
+        }
+        if (!payload?.node?.id) return
+        setOv((prev) => {
+          const base = prev?.nodes ?? []
+          const idx = base.findIndex((item) => item.id === payload.node.id)
+          const nextNodes =
+            idx >= 0
+              ? base.map((item, i) => (i === idx ? payload.node : item))
+              : [...base, payload.node]
+          return buildFleetSummary(nextNodes, payload.refreshed_at ?? Math.floor(Date.now() / 1000))
+        })
+        setLoadError('')
+        setLoading(false)
+      } catch {
+        /* ignore malformed frame */
+      }
+    })
+
+    es.addEventListener('node_delete', (event) => {
+      if (closed) return
+      try {
+        const payload = JSON.parse((event as MessageEvent<string>).data) as {
+          id: string
+          refreshed_at?: number
+        }
+        if (!payload?.id) return
+        setOv((prev) => {
+          if (!prev) return prev
+          const nextNodes = prev.nodes.filter((item) => item.id !== payload.id)
+          return buildFleetSummary(nextNodes, payload.refreshed_at ?? Math.floor(Date.now() / 1000))
+        })
+      } catch {
+        /* ignore malformed frame */
+      }
+    })
+
+    es.onerror = () => {
+      if (closed) return
+      setSseConnected(false)
+      setOv((prev) => {
+        if (!prev) void loadCached()
+        return prev
+      })
+    }
+
+    return () => {
+      closed = true
+      setSseConnected(false)
+      es.close()
+    }
+  }, [auto, loadCached])
 
   useEffect(() => {
     return () => {
@@ -587,8 +686,13 @@ export default function Fleet() {
               checked={auto}
               onCheckedChange={(v) => setAuto(Boolean(v))}
             />
-            <label htmlFor="auto-refresh" className="cursor-pointer font-medium select-none">
-              15s 自动刷新
+            <label htmlFor="auto-refresh" className="cursor-pointer font-medium select-none flex items-center gap-1.5">
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  auto && sseConnected ? 'bg-emerald-500' : 'bg-zinc-500'
+                }`}
+              />
+              实时推送
             </label>
           </div>
 
@@ -852,7 +956,9 @@ export default function Fleet() {
                 </TableHeader>
                 <TableBody className="divide-y divide-zinc-900 border-zinc-900">
                   {nodes.map((n) => {
+                    const hasMetrics = hasAnyMetrics(n)
                     const fresh = hasFreshMetrics(n)
+                    const staleClass = hasMetrics && !fresh ? 'opacity-60' : ''
                     const outdated = n.status !== 'pending' && isAgentOutdated(coreVersion(n), recommended)
                     const wrapper = clientVersionLine(n)
                     const canRemoteUpgrade = linuxReleaseUpgradeAllowed(n.client_type)
@@ -907,11 +1013,11 @@ export default function Fleet() {
                         <TableCell className="text-center text-foreground font-medium">
                           {n.inbound_count ?? 0}
                         </TableCell>
-                        <TableCell className="text-center text-foreground font-mono">
-                          {fresh ? (n.connections ?? 0) : '—'}
+                        <TableCell className={`text-center text-foreground font-mono ${staleClass}`}>
+                          {hasMetrics ? (n.connections ?? 0) : '—'}
                         </TableCell>
-                        <TableCell className="text-muted-foreground font-mono text-xs space-y-0.5">
-                          {fresh ? (
+                        <TableCell className={`text-muted-foreground font-mono text-xs space-y-0.5 ${staleClass}`}>
+                          {hasMetrics ? (
                             <>
                               <div className="flex items-center text-[10px] text-emerald-500">
                                 <ArrowUp className="h-3 w-3 shrink-0" /> {formatBytes(n.uplink_bytes)}
@@ -922,8 +1028,8 @@ export default function Fleet() {
                             </>
                           ) : '—'}
                         </TableCell>
-                        <TableCell className="text-foreground font-mono text-xs">
-                          {fresh ? formatBytes(n.memory_rss_bytes) : '—'}
+                        <TableCell className={`text-foreground font-mono text-xs ${staleClass}`}>
+                          {hasMetrics ? formatBytes(n.memory_rss_bytes) : '—'}
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap gap-1">
@@ -1128,7 +1234,13 @@ function NodeCard({
   const outdated = n.status !== 'pending' && isAgentOutdated(coreVersion(n), recommended)
   const wrapper = clientVersionLine(n)
   const canRemoteUpgrade = linuxReleaseUpgradeAllowed(n.client_type)
-  const hasMetrics = hasFreshMetrics(n)
+  const hasMetrics = hasAnyMetrics(n)
+  const freshMetrics = hasFreshMetrics(n)
+  const hasSysMetrics = (Number(n.sys_metrics_at_unix) || 0) > 0
+  const sysMemPct =
+    hasSysMetrics && (n.sys_memory_total_bytes ?? 0) > 0
+      ? Math.min(100, Math.round(((n.sys_memory_used_bytes ?? 0) / (n.sys_memory_total_bytes ?? 1)) * 100))
+      : 0
   
   const statusGlow = online
     ? 'shadow-emerald-950/20 border-emerald-950/30 bg-emerald-950/5'
@@ -1197,7 +1309,11 @@ function NodeCard({
         )}
 
         {/* Metrics Grid */}
-        <div className="grid grid-cols-3 gap-2 py-2.5 border-y border-zinc-900 bg-zinc-950/10 rounded px-1.5 text-center">
+        <div
+          className={`grid grid-cols-3 gap-2 py-2.5 border-y border-zinc-900 bg-zinc-950/10 rounded px-1.5 text-center ${
+            hasMetrics && !freshMetrics ? 'opacity-60 border-dashed' : ''
+          }`}
+        >
           <div className="space-y-1">
             <span className="text-[10px] text-zinc-500 block">入站 / 连接</span>
             <span className="text-xs font-semibold text-zinc-300 font-mono block">
@@ -1217,6 +1333,27 @@ function NodeCard({
             </span>
           </div>
         </div>
+
+        {hasSysMetrics && (
+          <div
+            className={`grid grid-cols-3 gap-2 text-[10px] font-mono text-zinc-400 ${
+              !freshMetrics ? 'opacity-60' : ''
+            }`}
+          >
+            <div className="rounded bg-zinc-950/30 border border-zinc-900 px-2 py-1 flex items-center justify-between">
+              <span className="text-zinc-500">整机CPU</span>
+              <span className="text-zinc-200">{(n.sys_cpu_percent ?? 0).toFixed(1)}%</span>
+            </div>
+            <div className="rounded bg-zinc-950/30 border border-zinc-900 px-2 py-1 flex items-center justify-between">
+              <span className="text-zinc-500">整机内存</span>
+              <span className="text-zinc-200">{sysMemPct}%</span>
+            </div>
+            <div className="rounded bg-zinc-950/30 border border-zinc-900 px-2 py-1 flex items-center justify-between">
+              <span className="text-zinc-500">下行</span>
+              <span className="text-zinc-200">{formatBytes(n.sys_downlink_bps)}/s</span>
+            </div>
+          </div>
+        )}
 
         {/* Bottom Agent Version information */}
         <div className="text-[10px] text-zinc-500 flex flex-wrap justify-between items-center gap-2 pt-1">

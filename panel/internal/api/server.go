@@ -100,6 +100,15 @@ type Server struct {
 	// after proxy-user / admission changes (see scheduleAdmissionReapply).
 	admissionMu    sync.Mutex
 	admissionTimer *time.Timer
+
+	// fleetRefreshMu guards fleetRefreshInFlight so concurrent HTTP fleet
+	// refreshes coalesce instead of probing legacy push nodes twice.
+	fleetRefreshMu       sync.Mutex
+	fleetRefreshInFlight *fleetRefreshCall
+
+	// fleetEventsMu guards active SSE subscribers for GET /api/v1/fleet/events.
+	fleetEventsMu  sync.Mutex
+	fleetEventSubs map[chan fleetEvent]struct{}
 }
 
 // Handler returns an http.Handler with all routes, auth middleware, and embedded SPA.
@@ -244,6 +253,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/fleet/overview", s.handleFleetOverview)
 	mux.HandleFunc("POST /api/v1/fleet/refresh", s.handleFleetRefresh)
+	mux.HandleFunc("GET /api/v1/fleet/events", s.handleFleetEvents)
 
 	mux.HandleFunc("GET /api/v1/nodes", s.handleListNodes)
 	mux.HandleFunc("POST /api/v1/nodes", s.handleCreateNode)
@@ -254,11 +264,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/nodes/{id}/probe", s.handleProbeNode)
 	mux.HandleFunc("GET /api/v1/nodes/{id}/inbounds", s.handleListNodeInbounds)
 	mux.HandleFunc("PUT /api/v1/nodes/{id}/inbounds", s.handleSetNodeInbounds)
+	mux.HandleFunc("GET /api/v1/node-inbounds", s.handleListAllNodeInbounds)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/apply", s.handleNodeApply)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/config/preview", s.handleNodePreview)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/start", s.handleNodeStart)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/stop", s.handleNodeStop)
 	mux.HandleFunc("GET /api/v1/nodes/{id}/metrics", s.handleNodeMetrics)
+	mux.HandleFunc("GET /api/v1/nodes/{id}/metrics/history", s.handleNodeMetricsHistory)
 	mux.HandleFunc("GET /api/v1/nodes/{id}/sysmetrics", s.handleNodeSysMetrics)
 	mux.HandleFunc("GET /api/v1/nodes/{id}/bbr", s.handleGetNodeBBR)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/bbr", s.handleSetNodeBBR)

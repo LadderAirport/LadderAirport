@@ -16,6 +16,47 @@ import (
 	"github.com/ladderairport/panel/internal/subscription"
 )
 
+type nodeInboundOption struct {
+	NodeID      string `json:"node_id"`
+	NodeName    string `json:"node_name"`
+	NodeStatus  string `json:"node_status"`
+	InboundID   string `json:"inbound_id"`
+	InboundName string `json:"inbound_name"`
+	Protocol    string `json:"protocol"`
+	Enabled     bool   `json:"enabled"`
+}
+
+// handleListAllNodeInbounds returns all (node, inbound) bindings so the
+// subscription editor can partition proxy distribution by protocol + machine.
+func (s *Server) handleListAllNodeInbounds(w http.ResponseWriter, r *http.Request) {
+	nodes, err := s.Store.ListNodes()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	attachments, err := s.Store.ListAllNodeInboundAttachments()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]nodeInboundOption, 0)
+	for _, n := range nodes {
+		for _, att := range attachments[n.ID] {
+			in := att.EffectiveInbound()
+			out = append(out, nodeInboundOption{
+				NodeID:      n.ID,
+				NodeName:    n.Name,
+				NodeStatus:  n.Status,
+				InboundID:   in.ID,
+				InboundName: in.Name,
+				Protocol:    in.Protocol,
+				Enabled:     in.Enabled,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.ListSubscriptions()
 	if err != nil {
@@ -30,16 +71,17 @@ func (s *Server) handleListSubscriptions(w http.ResponseWriter, r *http.Request)
 }
 
 type createSubBody struct {
-	Name               string   `json:"name"`
-	Format             string   `json:"format"`
-	InboundIDs         []string `json:"inbound_ids"`
-	IncludeAllInbounds *bool    `json:"include_all_inbounds"`
-	IncludeStandalone  *bool    `json:"include_standalone"`
-	ChainIDs           []string `json:"chain_ids"`
-	IncludeAllChains   *bool    `json:"include_all_chains"`
-	ExternalSourceIDs  []string `json:"external_source_ids"`
-	UserID             string   `json:"user_id"`
-	Enabled            *bool    `json:"enabled"`
+	Name               string                          `json:"name"`
+	Format             string                          `json:"format"`
+	InboundIDs         []string                        `json:"inbound_ids"`
+	NodeInbounds       []store.SubscriptionNodeInbound `json:"node_inbounds"`
+	IncludeAllInbounds *bool                           `json:"include_all_inbounds"`
+	IncludeStandalone  *bool                           `json:"include_standalone"`
+	ChainIDs           []string                        `json:"chain_ids"`
+	IncludeAllChains   *bool                           `json:"include_all_chains"`
+	ExternalSourceIDs  []string                        `json:"external_source_ids"`
+	UserID             string                          `json:"user_id"`
+	Enabled            *bool                           `json:"enabled"`
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -62,10 +104,15 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
+	nodeInbounds := store.NormalizeSubscriptionNodeInbounds(body.NodeInbounds)
+	inboundIDs := body.InboundIDs
+	if len(nodeInbounds) > 0 {
+		inboundIDs = []string{}
+	}
 	// Backward compatibility: legacy clients use an empty inbound_ids array for
-	// "all local inbounds". New clients send include_all_inbounds explicitly so
-	// false + [] can represent an external-only subscription.
-	includeAll := len(body.InboundIDs) == 0
+	// "all local inbounds". New clients send include_all_inbounds explicitly and
+	// specify node_inbounds (protocol + machine pairs) for custom selection.
+	includeAll := len(inboundIDs) == 0 && len(nodeInbounds) == 0
 	if body.IncludeAllInbounds != nil {
 		includeAll = *body.IncludeAllInbounds
 	}
@@ -89,7 +136,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		Name:               body.Name,
 		Format:             format,
 		Token:              token,
-		InboundIDs:         body.InboundIDs,
+		InboundIDs:         inboundIDs,
+		NodeInbounds:       nodeInbounds,
 		IncludeAllInbounds: includeAll,
 		IncludeStandalone:  includeStandalone,
 		ChainIDs:           body.ChainIDs,
@@ -130,18 +178,19 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body struct {
-		Name               *string  `json:"name"`
-		Format             *string  `json:"format"`
-		InboundIDs         []string `json:"inbound_ids"`
-		IncludeAllInbounds *bool    `json:"include_all_inbounds"`
-		IncludeStandalone  *bool    `json:"include_standalone"`
-		ChainIDs           []string `json:"chain_ids"`
-		IncludeAllChains   *bool    `json:"include_all_chains"`
-		ExternalSourceIDs  []string `json:"external_source_ids"`
-		RoutePlanID        *string  `json:"route_plan_id"`
-		UserID             *string  `json:"user_id"`
-		Enabled            *bool    `json:"enabled"`
-		Rotate             bool     `json:"rotate_token"`
+		Name               *string                         `json:"name"`
+		Format             *string                         `json:"format"`
+		InboundIDs         []string                        `json:"inbound_ids"`
+		NodeInbounds       []store.SubscriptionNodeInbound `json:"node_inbounds"`
+		IncludeAllInbounds *bool                           `json:"include_all_inbounds"`
+		IncludeStandalone  *bool                           `json:"include_standalone"`
+		ChainIDs           []string                        `json:"chain_ids"`
+		IncludeAllChains   *bool                           `json:"include_all_chains"`
+		ExternalSourceIDs  []string                        `json:"external_source_ids"`
+		RoutePlanID        *string                         `json:"route_plan_id"`
+		UserID             *string                         `json:"user_id"`
+		Enabled            *bool                           `json:"enabled"`
+		Rotate             bool                            `json:"rotate_token"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err)
@@ -149,6 +198,7 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	}
 	before := *existing
 	before.InboundIDs = append([]string{}, existing.InboundIDs...)
+	before.NodeInbounds = append([]store.SubscriptionNodeInbound{}, existing.NodeInbounds...)
 	before.ChainIDs = append([]string{}, existing.ChainIDs...)
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
 		existing.Name = *body.Name
@@ -156,9 +206,18 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	if body.Format != nil {
 		existing.Format = strings.ToLower(strings.TrimSpace(*body.Format))
 	}
-	if body.InboundIDs != nil {
+	if body.NodeInbounds != nil {
+		existing.NodeInbounds = store.NormalizeSubscriptionNodeInbounds(body.NodeInbounds)
+		if len(existing.NodeInbounds) > 0 {
+			existing.InboundIDs = []string{}
+		}
+		if body.IncludeAllInbounds == nil && body.InboundIDs == nil {
+			existing.IncludeAllInbounds = len(existing.NodeInbounds) == 0
+		}
+	}
+	if body.InboundIDs != nil && len(existing.NodeInbounds) == 0 {
 		existing.InboundIDs = body.InboundIDs
-		if body.IncludeAllInbounds == nil {
+		if body.IncludeAllInbounds == nil && body.NodeInbounds == nil {
 			// Preserve legacy update semantics: [] meant all, a non-empty list meant selected.
 			existing.IncludeAllInbounds = len(body.InboundIDs) == 0
 		}
@@ -404,12 +463,14 @@ func (s *Server) renderSubscription(ctx context.Context, sub *store.Subscription
 		return nil, "", err
 	}
 	local := []subscription.ProxyEndpoint{}
-	if sub.IncludeStandalone && (sub.IncludeAllInbounds || len(sub.InboundIDs) > 0) {
-		filter := sub.InboundIDs
+	if sub.IncludeStandalone && (sub.IncludeAllInbounds || len(sub.NodeInbounds) > 0 || len(sub.InboundIDs) > 0) {
 		if sub.IncludeAllInbounds {
-			filter = nil
+			local, err = subscription.CollectEndpointsFromAttachments(nodes, nodeAttachments, nil)
+		} else if len(sub.NodeInbounds) > 0 {
+			local, err = subscription.CollectEndpointsFromAttachmentsByNodeInbound(nodes, nodeAttachments, sub.NodeInbounds)
+		} else {
+			local, err = subscription.CollectEndpointsFromAttachments(nodes, nodeAttachments, sub.InboundIDs)
 		}
-		local, err = subscription.CollectEndpointsFromAttachments(nodes, nodeAttachments, filter)
 		if err != nil {
 			return nil, "", err
 		}

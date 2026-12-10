@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AlertDescription,
@@ -66,8 +66,8 @@ import {
   disableSubscription,
   enableSubscription,
   getSettings,
+  listAllNodeInbounds,
   listExternalSources,
-  listInbounds,
   listProxyChains,
   listProxyUsers,
   listRoutePlans,
@@ -79,11 +79,12 @@ import {
   updateExternalSource,
   updateSubscription,
   type ExternalSource,
-  type InboundConfig,
+  type NodeInboundOption,
   type ProxyChain,
   type ProxyUser,
   type RoutePlan,
   type Subscription,
+  type SubscriptionNodeInbound,
 } from '../api/client'
 import { copyText } from '../lib/clipboard'
 import { formatTime } from '../lib/nodeDisplay'
@@ -93,13 +94,31 @@ import { QRCodeModal } from '../components/QRCodeModal'
 type LocalMode = 'all' | 'custom' | 'none'
 type NumericDraft = number | string
 
+const NODE_INBOUND_SEP = '::'
+
+function nodeInboundKey(nodeId: string, inboundId: string): string {
+  return `${nodeId}${NODE_INBOUND_SEP}${inboundId}`
+}
+
+function parseNodeInboundKeys(keys: Set<string>): SubscriptionNodeInbound[] {
+  const out: SubscriptionNodeInbound[] = []
+  for (const key of keys) {
+    const idx = key.indexOf(NODE_INBOUND_SEP)
+    if (idx <= 0) continue
+    const node_id = key.slice(0, idx)
+    const inbound_id = key.slice(idx + NODE_INBOUND_SEP.length)
+    if (node_id && inbound_id) out.push({ node_id, inbound_id })
+  }
+  return out
+}
+
 type SubscriptionEditor = {
   open: boolean
   id: string | null
   name: string
   enabled: boolean
   localMode: LocalMode
-  inboundIds: Set<string>
+  nodeInboundKeys: Set<string>
   includeAllChains: boolean
   chainIds: Set<string>
   sourceIds: Set<string>
@@ -125,7 +144,7 @@ const EMPTY_SUB_EDITOR: SubscriptionEditor = {
   name: '',
   enabled: true,
   localMode: 'none',
-  inboundIds: new Set(),
+  nodeInboundKeys: new Set(),
   includeAllChains: true,
   chainIds: new Set(),
   sourceIds: new Set(),
@@ -145,7 +164,7 @@ const EMPTY_SOURCE_EDITOR: SourceEditor = {
 
 export default function Subscriptions() {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
-  const [inbounds, setInbounds] = useState<InboundConfig[]>([])
+  const [nodeInboundOptions, setNodeInboundOptions] = useState<NodeInboundOption[]>([])
   const [sources, setSources] = useState<ExternalSource[]>([])
   const [chains, setChains] = useState<ProxyChain[]>([])
   const [routePlans, setRoutePlans] = useState<RoutePlan[]>([])
@@ -182,7 +201,7 @@ export default function Subscriptions() {
     setLoadError('')
     const results = await Promise.allSettled([
       listSubscriptions(),
-      listInbounds(),
+      listAllNodeInbounds(),
       listExternalSources(),
       listProxyChains(),
       listRoutePlans(),
@@ -193,8 +212,8 @@ export default function Subscriptions() {
     const errors: string[] = []
     if (results[0].status === 'fulfilled') setSubscriptions(results[0].value ?? [])
     else errors.push(errorText(results[0].reason, '订阅列表加载失败'))
-    if (results[1].status === 'fulfilled') setInbounds(results[1].value ?? [])
-    else errors.push(errorText(results[1].reason, '入站列表加载失败'))
+    if (results[1].status === 'fulfilled') setNodeInboundOptions(results[1].value ?? [])
+    else errors.push(errorText(results[1].reason, '节点入站列表加载失败'))
     if (results[2].status === 'fulfilled') setSources(results[2].value ?? [])
     else errors.push(errorText(results[2].reason, '外部源列表加载失败'))
     if (results[3].status === 'fulfilled') setChains(results[3].value ?? [])
@@ -277,12 +296,33 @@ export default function Subscriptions() {
     )
   }
 
+  const groupedNodeInbounds = useMemo(() => {
+    const map = new Map<string, { nodeId: string; nodeName: string; items: NodeInboundOption[] }>()
+    for (const item of nodeInboundOptions) {
+      let group = map.get(item.node_id)
+      if (!group) {
+        group = { nodeId: item.node_id, nodeName: item.node_name, items: [] }
+        map.set(item.node_id, group)
+      }
+      group.items.push(item)
+    }
+    return Array.from(map.values())
+  }, [nodeInboundOptions])
+
+  const availableProtocols = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of nodeInboundOptions) {
+      if (item.protocol) set.add(item.protocol)
+    }
+    return Array.from(set).sort()
+  }, [nodeInboundOptions])
+
   function openCreateSubscription() {
     setEditorError('')
     setSubEditor({
       ...EMPTY_SUB_EDITOR,
       open: true,
-      inboundIds: new Set(),
+      nodeInboundKeys: new Set(),
       chainIds: new Set(),
       sourceIds: new Set(),
     })
@@ -291,7 +331,24 @@ export default function Subscriptions() {
   function openEditSubscription(subscription: Subscription) {
     setEditorError('')
     const includeStandalone = subscription.include_standalone ?? true
-    const includeAll = subscription.include_all_inbounds ?? subscription.inbound_ids.length === 0
+    const nodeInbounds = subscription.node_inbounds ?? []
+    const legacyInboundIds = subscription.inbound_ids ?? []
+    const includeAll =
+      subscription.include_all_inbounds ??
+      (nodeInbounds.length === 0 && legacyInboundIds.length === 0)
+    const keys = new Set<string>()
+    if (nodeInbounds.length > 0) {
+      for (const pair of nodeInbounds) {
+        keys.add(nodeInboundKey(pair.node_id, pair.inbound_id))
+      }
+    } else if (legacyInboundIds.length > 0) {
+      const legacySet = new Set(legacyInboundIds)
+      for (const opt of nodeInboundOptions) {
+        if (legacySet.has(opt.inbound_id)) {
+          keys.add(nodeInboundKey(opt.node_id, opt.inbound_id))
+        }
+      }
+    }
     setSubEditor({
       open: true,
       id: subscription.id,
@@ -302,7 +359,7 @@ export default function Subscriptions() {
         : includeAll
           ? 'all'
           : 'custom',
-      inboundIds: new Set(subscription.inbound_ids ?? []),
+      nodeInboundKeys: keys,
       includeAllChains: subscription.include_all_chains ?? false,
       chainIds: new Set(subscription.chain_ids ?? []),
       sourceIds: new Set(subscription.external_source_ids ?? []),
@@ -314,14 +371,45 @@ export default function Subscriptions() {
   function closeSubscriptionEditor() {
     if (!saving) setSubEditor({
       ...EMPTY_SUB_EDITOR,
-      inboundIds: new Set(),
+      nodeInboundKeys: new Set(),
       chainIds: new Set(),
       sourceIds: new Set(),
     })
   }
 
-  function toggleEditorInbound(id: string) {
-    setSubEditor((current) => ({ ...current, inboundIds: toggleSet(current.inboundIds, id) }))
+  function toggleEditorNodeInbound(nodeId: string, inboundId: string) {
+    const key = nodeInboundKey(nodeId, inboundId)
+    setSubEditor((current) => ({ ...current, nodeInboundKeys: toggleSet(current.nodeInboundKeys, key) }))
+  }
+
+  function toggleEditorNodeAll(nodeId: string) {
+    const group = groupedNodeInbounds.find((g) => g.nodeId === nodeId)
+    if (!group || group.items.length === 0) return
+    setSubEditor((current) => {
+      const next = new Set(current.nodeInboundKeys)
+      const keys = group.items.map((item) => nodeInboundKey(item.node_id, item.inbound_id))
+      const allSelected = keys.every((k) => next.has(k))
+      for (const k of keys) {
+        if (allSelected) next.delete(k)
+        else next.add(k)
+      }
+      return { ...current, nodeInboundKeys: next }
+    })
+  }
+
+  function toggleEditorProtocolAll(protocol: string) {
+    const matching = nodeInboundOptions.filter((opt) => opt.protocol === protocol)
+    if (matching.length === 0) return
+    setSubEditor((current) => {
+      const next = new Set(current.nodeInboundKeys)
+      const keys = matching.map((item) => nodeInboundKey(item.node_id, item.inbound_id))
+      const allSelected = keys.every((k) => next.has(k))
+      for (const k of keys) {
+        if (allSelected) next.delete(k)
+        else next.add(k)
+      }
+      return { ...current, nodeInboundKeys: next }
+    })
   }
 
   function toggleEditorSource(id: string) {
@@ -345,14 +433,14 @@ export default function Subscriptions() {
       subEditor.chainIds.size === 0 &&
       subEditor.sourceIds.size === 0
     ) {
-      setEditorError('至少选择一个代理链、本地入站范围或外部源')
+      setEditorError('至少选择一个代理链、本地节点与协议或外部源')
       return
     }
     if (
       subEditor.localMode === 'custom' &&
-      subEditor.inboundIds.size === 0
+      subEditor.nodeInboundKeys.size === 0
     ) {
-      setEditorError('请至少选择一个指定入站；仅使用外部源时请选择“不包含本地”')
+      setEditorError('请至少选择一个指定机器+协议；仅使用外部源时请选择“不包含本地”')
       return
     }
 
@@ -362,8 +450,11 @@ export default function Subscriptions() {
       name,
       enabled: subEditor.enabled,
       include_all_inbounds: subEditor.localMode === 'all',
-      inbound_ids:
-        subEditor.localMode === 'custom' ? Array.from(subEditor.inboundIds) : [],
+      inbound_ids: [],
+      node_inbounds:
+        subEditor.localMode === 'custom'
+          ? parseNodeInboundKeys(subEditor.nodeInboundKeys)
+          : [],
       include_standalone: subEditor.localMode !== 'none',
       include_all_chains: subEditor.includeAllChains,
       chain_ids: subEditor.includeAllChains ? [] : Array.from(subEditor.chainIds),
@@ -383,7 +474,7 @@ export default function Subscriptions() {
       toast.success(subEditor.id ? '订阅已更新' : '订阅已创建')
       setSubEditor({
         ...EMPTY_SUB_EDITOR,
-        inboundIds: new Set(),
+        nodeInboundKeys: new Set(),
         chainIds: new Set(),
         sourceIds: new Set(),
       })
@@ -898,7 +989,11 @@ export default function Subscriptions() {
                           <span className="text-foreground font-medium flex items-center gap-1">
                             <Layers className="h-3 w-3 text-muted-foreground" />
                             {sub.include_standalone
-                              ? (sub.include_all_inbounds ? '全部原始节点' : `指定 ${sub.inbound_ids.length} 个入站`)
+                              ? sub.include_all_inbounds
+                                ? '全部原始节点'
+                                : (sub.node_inbounds?.length ?? 0) > 0
+                                  ? `指定 ${sub.node_inbounds!.length} 个协议×机器（${new Set(sub.node_inbounds!.map((item) => item.node_id)).size} 台机器）`
+                                  : `指定 ${sub.inbound_ids.length} 个入站`
                               : '不含原始节点'}
                             {(sub.external_source_ids?.length ?? 0) > 0
                               ? ` + ${sub.external_source_ids?.length ?? 0} 个外部源`
@@ -1168,7 +1263,7 @@ export default function Subscriptions() {
             </div>
 
             <div className="space-y-2 pt-2 border-t border-border">
-              <Label className="text-xs text-muted-foreground block">包含本地入站范围</Label>
+              <Label className="text-xs text-muted-foreground block">包含本地代理范围（按协议 + 机器区隔）</Label>
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -1179,7 +1274,7 @@ export default function Subscriptions() {
                       : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  包含全部入站
+                  包含全部节点与协议
                 </button>
                 <button
                   type="button"
@@ -1190,7 +1285,7 @@ export default function Subscriptions() {
                       : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  选择指定入站
+                  指定机器 + 协议
                 </button>
                 <button
                   type="button"
@@ -1201,28 +1296,97 @@ export default function Subscriptions() {
                       : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  不包含本地入站
+                  不包含本地代理
                 </button>
               </div>
 
               {subEditor.localMode === 'custom' && (
-                <div className="p-3 bg-muted/60 rounded-lg border border-border max-h-40 overflow-y-auto space-y-2 mt-2">
-                  {inbounds.length === 0 ? (
-                    <div className="text-xs text-muted-foreground text-center py-2">暂无可用入站</div>
-                  ) : (
-                    inbounds.map((ib) => (
-                      <div key={ib.id} className="flex items-center space-x-2 text-xs">
-                        <Checkbox
-                          id={`ib-${ib.id}`}
-                          checked={subEditor.inboundIds.has(ib.id)}
-                          onCheckedChange={() => toggleEditorInbound(ib.id)}
-                        />
-                        <label htmlFor={`ib-${ib.id}`} className="text-foreground font-mono cursor-pointer">
-                          {ib.name} ({ib.protocol})
-                        </label>
-                      </div>
-                    ))
+                <div className="space-y-2 mt-2">
+                  {availableProtocols.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">按协议快捷勾选：</span>
+                      {availableProtocols.map((proto) => {
+                        const matching = nodeInboundOptions.filter((opt) => opt.protocol === proto)
+                        const allChecked =
+                          matching.length > 0 &&
+                          matching.every((opt) =>
+                            subEditor.nodeInboundKeys.has(nodeInboundKey(opt.node_id, opt.inbound_id)),
+                          )
+                        return (
+                          <button
+                            key={proto}
+                            type="button"
+                            onClick={() => toggleEditorProtocolAll(proto)}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-mono transition-colors cursor-pointer ${
+                              allChecked
+                                ? 'border-primary bg-primary/15 text-primary'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {proto}
+                          </button>
+                        )
+                      })}
+                    </div>
                   )}
+
+                  <div className="p-3 bg-muted/60 rounded-lg border border-border max-h-56 overflow-y-auto space-y-3">
+                    {groupedNodeInbounds.length === 0 ? (
+                      <div className="text-xs text-muted-foreground text-center py-2">
+                        暂无已关联入站的机器
+                      </div>
+                    ) : (
+                      groupedNodeInbounds.map((group) => {
+                        const allChecked =
+                          group.items.length > 0 &&
+                          group.items.every((item) =>
+                            subEditor.nodeInboundKeys.has(nodeInboundKey(item.node_id, item.inbound_id)),
+                          )
+                        return (
+                          <div key={group.nodeId} className="space-y-1.5">
+                            <div className="flex items-center space-x-2 text-xs font-semibold text-foreground pb-1 border-b border-border/60">
+                              <Checkbox
+                                id={`node-all-${group.nodeId}`}
+                                checked={allChecked}
+                                onCheckedChange={() => toggleEditorNodeAll(group.nodeId)}
+                              />
+                              <label htmlFor={`node-all-${group.nodeId}`} className="cursor-pointer flex items-center gap-1.5">
+                                <Server className="h-3.5 w-3.5 text-muted-foreground" />
+                                {group.nodeName}
+                                <span className="text-[10px] font-normal text-muted-foreground">
+                                  ({group.items.length} 个协议)
+                                </span>
+                              </label>
+                            </div>
+                            <div className="pl-5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {group.items.map((item) => {
+                                const key = nodeInboundKey(item.node_id, item.inbound_id)
+                                return (
+                                  <div key={key} className="flex items-center space-x-2 text-xs">
+                                    <Checkbox
+                                      id={`ni-${key}`}
+                                      checked={subEditor.nodeInboundKeys.has(key)}
+                                      onCheckedChange={() =>
+                                        toggleEditorNodeInbound(item.node_id, item.inbound_id)
+                                      }
+                                    />
+                                    <label
+                                      htmlFor={`ni-${key}`}
+                                      className={`font-mono cursor-pointer truncate ${
+                                        item.enabled ? 'text-foreground' : 'text-muted-foreground line-through'
+                                      }`}
+                                    >
+                                      {item.inbound_name} ({item.protocol})
+                                    </label>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )
+                      })
+                    )}
+                  </div>
                 </div>
               )}
             </div>

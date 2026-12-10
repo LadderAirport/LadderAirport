@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,6 +13,16 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// DefaultNodeLivenessInterval is how often the local DB liveness loop checks
+// for stale reporting nodes and marks them unreachable (zero network I/O).
+const DefaultNodeLivenessInterval = 15 * time.Second
+
+type fleetRefreshCall struct {
+	done chan struct{}
+	ov   FleetOverview
+	err  error
+}
 
 func classifyRPCError(err error) string {
 	if err == nil {
@@ -59,14 +70,97 @@ func (s *Server) handleFleetOverview(w http.ResponseWriter, r *http.Request) {
 
 // handleFleetRefresh probes all nodes in parallel, pulls status + metrics, persists cache.
 func (s *Server) handleFleetRefresh(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.Store.ListNodes()
+	ov, err := s.refreshFleet(r.Context(), context.WithoutCancel(r.Context()), false)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if len(nodes) == 0 {
-		writeJSON(w, http.StatusOK, buildOverview(nil, nil))
+	writeJSON(w, http.StatusOK, ov)
+}
+
+// RunNodeLivenessLoop periodically inspects locally persisted report timestamps
+// and marks stale nodes unreachable without making any network/gRPC calls.
+func (s *Server) RunNodeLivenessLoop(ctx context.Context, interval time.Duration) {
+	if s == nil || s.Store == nil {
 		return
+	}
+	if interval <= 0 {
+		interval = DefaultNodeLivenessInterval
+	}
+	runOnce := func() {
+		cutoff := time.Now().Add(-uplinkStaleAfter()).Unix()
+		changed, err := s.Store.MarkStaleReportedNodesUnreachable(cutoff, "节点超过 45 秒未上报")
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("本地节点判活失败：%v", err)
+			}
+			return
+		}
+		for _, id := range changed {
+			s.publishNodeUpsert(id)
+		}
+	}
+	runOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
+	}
+}
+
+func (s *Server) refreshFleet(waitCtx, runCtx context.Context, skipIfRunning bool) (FleetOverview, error) {
+	s.fleetRefreshMu.Lock()
+	if call := s.fleetRefreshInFlight; call != nil {
+		s.fleetRefreshMu.Unlock()
+		if skipIfRunning {
+			return FleetOverview{}, nil
+		}
+		select {
+		case <-call.done:
+			return call.ov, call.err
+		case <-waitCtx.Done():
+			return FleetOverview{}, waitCtx.Err()
+		}
+	}
+	call := &fleetRefreshCall{done: make(chan struct{})}
+	s.fleetRefreshInFlight = call
+	s.fleetRefreshMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.fleetRefreshMu.Lock()
+			if s.fleetRefreshInFlight == call {
+				s.fleetRefreshInFlight = nil
+			}
+			close(call.done)
+			s.fleetRefreshMu.Unlock()
+		}()
+		call.ov, call.err = s.refreshFleetOnce(runCtx)
+	}()
+
+	select {
+	case <-call.done:
+		return call.ov, call.err
+	case <-waitCtx.Done():
+		return FleetOverview{}, waitCtx.Err()
+	}
+}
+
+func (s *Server) refreshFleetOnce(ctx context.Context) (FleetOverview, error) {
+	nodes, err := s.Store.ListNodes()
+	if err != nil {
+		return FleetOverview{}, err
+	}
+	if len(nodes) == 0 {
+		return buildOverview(nil, nil), nil
 	}
 
 	maxConc := 10
@@ -84,9 +178,16 @@ func (s *Server) handleFleetRefresh(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			refreshed := s.refreshOneNode(r.Context(), n)
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				updated[i] = n
+				mu.Unlock()
+				return
+			}
+			refreshed := s.refreshOneNode(ctx, n)
 			mu.Lock()
 			updated[i] = refreshed
 			mu.Unlock()
@@ -97,7 +198,7 @@ func (s *Server) handleFleetRefresh(w http.ResponseWriter, r *http.Request) {
 	counts, _ := s.Store.CountInboundsByNode()
 	ov := buildOverview(updated, counts)
 	s.annotateUplinkWS(ov.Nodes)
-	writeJSON(w, http.StatusOK, ov)
+	return ov, nil
 }
 
 // annotateUplinkWS fills UplinkWSConnected for uplink nodes in-place so the UI
@@ -110,16 +211,25 @@ func (s *Server) annotateUplinkWS(nodes []store.Node) {
 }
 
 func (s *Server) refreshOneNode(parent context.Context, n store.Node) store.Node {
-	if n.ControlMode == store.ControlModeUplink {
-		if n.UplinkLastSeenUnix > 0 && time.Since(time.Unix(n.UplinkLastSeenUnix, 0)) > uplinkStaleAfter() {
+	// Nodes using the standalone reporting plane (all uplink nodes and upgraded
+	// push nodes with ReportLastSeenUnix > 0) are never polled over gRPC here.
+	if n.ControlMode == store.ControlModeUplink || n.ReportLastSeenUnix > 0 {
+		lastReport := max(n.ReportLastSeenUnix, n.UplinkLastSeenUnix)
+		if lastReport > 0 && time.Since(time.Unix(lastReport, 0)) > uplinkStaleAfter() {
 			cutoff := time.Now().Add(-uplinkStaleAfter()).Unix()
-			_ = s.Store.MarkUplinkUnreachable(n.ID, "节点超过 45 秒未上报", cutoff)
+			changed, _ := s.Store.MarkStaleReportedNodesUnreachable(cutoff, "节点超过 45 秒未上报")
+			for _, id := range changed {
+				s.publishNodeUpsert(id)
+			}
 			if latest, err := s.Store.GetNode(n.ID); err == nil {
 				return *latest
 			}
 			n.Status = "unreachable"
 			n.LastError = "节点超过 45 秒未上报"
 		}
+		return n
+	}
+	if strings.TrimSpace(n.Address) == "" {
 		return n
 	}
 	ctx, cancel := context.WithTimeout(parent, s.opTimeout())

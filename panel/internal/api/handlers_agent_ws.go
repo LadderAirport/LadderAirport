@@ -59,5 +59,7 @@ func (s *Server) onUplinkReport(nodeID string, payload []byte) {
 		// A socket may only report for its authenticated node.
 		return
 	}
-	_, _ = s.Store.ApplyNodeReport(nodeID, reportFromRequest(req))
+	if applied, err := s.Store.ApplyNodeReport(nodeID, reportFromRequest(req)); err == nil && applied {
+		s.publishNodeUpsert(nodeID)
+	}
 }

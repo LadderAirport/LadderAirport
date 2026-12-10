@@ -21,6 +21,7 @@ import (
 	"github.com/ladderairport/agent/internal/managementpki"
 	"github.com/ladderairport/agent/internal/panelhttp"
 	"github.com/ladderairport/agent/internal/protocolcert"
+	"github.com/ladderairport/agent/internal/telemetry"
 	"github.com/ladderairport/agent/internal/uplink"
 	"github.com/ladderairport/agent/internal/uplinkws"
 	"github.com/ladderairport/agent/internal/version"
@@ -227,6 +228,32 @@ func main() {
 	if certManager != nil {
 		go certManager.Run(runCtx)
 	}
+
+	reportEvery := *uplinkReport
+	if raw := strings.TrimSpace(os.Getenv("LADDER_REPORT_INTERVAL")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			reportEvery = d
+		}
+	}
+	var extraCaps []string
+	if *uplinkOn && *uplinkWS {
+		extraCaps = append(extraCaps, uplinkws.Capability)
+	}
+	reporter, err := telemetry.New(telemetry.Config{
+		PanelURL:          *panelURL,
+		NodeID:            *nodeID,
+		Token:             *token,
+		Interval:          reportEvery,
+		HTTPClient:        panelHTTP,
+		Source:            srv,
+		ExtraCapabilities: extraCaps,
+	})
+	if err != nil {
+		log.Fatalf("初始化数据上报器失败：%v", err)
+	}
+	go reporter.Run(runCtx)
+	log.Printf("数据上报=独立 HTTP 上报已启用（间隔=%s）", reportEvery)
+
 	if *uplinkOn {
 		uplinkClient, err := uplink.New(uplink.Config{
 			PanelURL:    *panelURL,

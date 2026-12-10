@@ -83,7 +83,31 @@ func CollectEndpointsFromAttachments(nodes []store.Node, nodeAttachments map[str
 		}
 	}
 	useFilter := len(filter) > 0
+	return collectEndpointsFromAttachments(nodes, nodeAttachments, func(_ string, inboundID string) bool {
+		return !useFilter || filter[inboundID]
+	})
+}
 
+// CollectEndpointsFromAttachmentsByNodeInbound builds subscription endpoints
+// filtered strictly by (node_id, inbound_id) pairs (protocol + machine).
+func CollectEndpointsFromAttachmentsByNodeInbound(nodes []store.Node, nodeAttachments map[string][]store.NodeInboundAttachment, selected []store.SubscriptionNodeInbound) ([]ProxyEndpoint, error) {
+	allowed := make(map[store.SubscriptionNodeInbound]bool, len(selected))
+	for _, pair := range store.NormalizeSubscriptionNodeInbounds(selected) {
+		allowed[pair] = true
+	}
+	if len(allowed) == 0 {
+		return []ProxyEndpoint{}, nil
+	}
+	return collectEndpointsFromAttachments(nodes, nodeAttachments, func(nodeID, inboundID string) bool {
+		return allowed[store.SubscriptionNodeInbound{NodeID: nodeID, InboundID: inboundID}]
+	})
+}
+
+func collectEndpointsFromAttachments(
+	nodes []store.Node,
+	nodeAttachments map[string][]store.NodeInboundAttachment,
+	match func(nodeID, inboundID string) bool,
+) ([]ProxyEndpoint, error) {
 	var out []ProxyEndpoint
 	for _, n := range nodes {
 		atts := nodeAttachments[n.ID]
@@ -92,7 +116,7 @@ func CollectEndpointsFromAttachments(nodes []store.Node, nodeAttachments map[str
 			if !in.Enabled {
 				continue
 			}
-			if useFilter && !filter[in.ID] {
+			if match != nil && !match(n.ID, in.ID) {
 				continue
 			}
 			listenPort, err := paramInt(in.Params, "port")

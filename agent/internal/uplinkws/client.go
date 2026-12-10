@@ -182,10 +182,10 @@ func newSession(client *Client, ws *websocket.Conn) *session {
 
 func (s *session) serve(ctx context.Context) error {
 	// serveCtx cancels all in-flight handlers when the socket ends.
+	// Telemetry reporting is decoupled into internal/telemetry over HTTP so the
+	// WebSocket stays dedicated to control-plane RPCs.
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	go s.reportLoop(serveCtx)
 
 	for {
 		typ, data, err := s.ws.Read(serveCtx)

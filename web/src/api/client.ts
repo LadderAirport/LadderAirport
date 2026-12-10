@@ -211,6 +211,15 @@ export interface Node {
   cpu_percent?: number
   memory_rss_bytes?: number
   metrics_at_unix?: number
+  sys_cpu_percent?: number
+  sys_memory_total_bytes?: number
+  sys_memory_used_bytes?: number
+  sys_disk_total_bytes?: number
+  sys_disk_used_bytes?: number
+  sys_uplink_bps?: number
+  sys_downlink_bps?: number
+  sys_metrics_at_unix?: number
+  report_last_seen_unix?: number
   last_error?: string
   inbound_count?: number
   created_at_unix: number
@@ -529,12 +538,29 @@ export interface Settings {
   public_base_url?: string
 }
 
+export interface SubscriptionNodeInbound {
+  node_id: string
+  inbound_id: string
+}
+
+export interface NodeInboundOption {
+  node_id: string
+  node_name: string
+  node_status: string
+  inbound_id: string
+  inbound_name: string
+  protocol: string
+  enabled: boolean
+}
+
 export interface Subscription {
   id: string
   name: string
   format?: string
   token: string
   inbound_ids: string[]
+  /** Selected (node_id, inbound_id) pairs when include_all_inbounds is false. */
+  node_inbounds?: SubscriptionNodeInbound[]
   /** True includes every enabled local inbound; false allows an external-only subscription. */
   include_all_inbounds: boolean
   include_standalone: boolean
@@ -654,6 +680,30 @@ export interface NodeSysmetrics {
   /** Bytes per second. */
   downlink_bps: number
   collected_at_unix: number
+}
+
+export type MetricsHistoryRange = '1h' | '6h' | '24h' | '7d'
+
+export interface NodeMetricsPoint {
+  collected_at_unix: number
+  connections: number
+  uplink_bytes: number
+  downlink_bytes: number
+  proc_cpu_percent: number
+  proc_memory_rss_bytes: number
+  sys_cpu_percent: number
+  sys_memory_total_bytes: number
+  sys_memory_used_bytes: number
+  sys_disk_total_bytes: number
+  sys_disk_used_bytes: number
+  sys_uplink_bps: number
+  sys_downlink_bps: number
+}
+
+export interface NodeMetricsHistory {
+  node_id: string
+  range: MetricsHistoryRange
+  points: NodeMetricsPoint[]
 }
 
 export interface NodeBBRStatus {
@@ -795,6 +845,8 @@ export function logout(): Promise<void> {
 
 // --- Fleet (multi-node overview / refresh) ---
 
+export const FLEET_EVENTS_URL = `${API}/fleet/events`
+
 export function fleetOverview(): Promise<FleetOverview> {
   return request('GET', '/fleet/overview')
 }
@@ -923,9 +975,18 @@ export function getNodeMetrics(id: string): Promise<Metrics> {
   return request('GET', `/nodes/${id}/metrics`)
 }
 
-/** Host system metrics (CPU/memory/disk/NIC rates); 400 when the agent is too old. */
-export function getNodeSysmetrics(id: string): Promise<NodeSysmetrics> {
-  return request('GET', `/nodes/${id}/sysmetrics`)
+/** Host system metrics (CPU/memory/disk/NIC rates); returns fresh cache unless live=true. */
+export function getNodeSysmetrics(id: string, opts?: { live?: boolean }): Promise<NodeSysmetrics> {
+  const qs = opts?.live ? '?live=1' : ''
+  return request('GET', `/nodes/${id}/sysmetrics${qs}`)
+}
+
+/** Time-series node metrics history persisted by Panel (1h | 6h | 24h | 7d). */
+export function getNodeMetricsHistory(
+  id: string,
+  range: MetricsHistoryRange = '1h',
+): Promise<NodeMetricsHistory> {
+  return request('GET', `/nodes/${id}/metrics/history?range=${encodeURIComponent(range)}`)
 }
 
 /** BBR congestion-control status; 400 when the agent is too old. */
@@ -1292,6 +1353,10 @@ export function putNodeInboundTLS(
 
 // --- Subscriptions ---
 
+export function listAllNodeInbounds(): Promise<NodeInboundOption[]> {
+  return request('GET', '/node-inbounds')
+}
+
 export function listSubscriptions(): Promise<Subscription[]> {
   return request('GET', '/subscriptions')
 }
@@ -1300,6 +1365,7 @@ export function createSubscription(body: {
   name: string
   format?: string
   inbound_ids?: string[]
+  node_inbounds?: SubscriptionNodeInbound[]
   include_all_inbounds?: boolean
   include_standalone?: boolean
   chain_ids?: string[]
@@ -1318,6 +1384,7 @@ export function updateSubscription(
     name?: string
     format?: string
     inbound_ids?: string[]
+    node_inbounds?: SubscriptionNodeInbound[]
     include_all_inbounds?: boolean
     include_standalone?: boolean
     chain_ids?: string[]

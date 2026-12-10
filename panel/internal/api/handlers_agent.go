@@ -11,25 +11,36 @@ import (
 	"github.com/ladderairport/panel/internal/store"
 )
 
+type agentSysMetricsRequest struct {
+	CPUPercent       float64 `json:"cpu_percent"`
+	MemoryTotalBytes uint64  `json:"memory_total_bytes"`
+	MemoryUsedBytes  uint64  `json:"memory_used_bytes"`
+	DiskTotalBytes   uint64  `json:"disk_total_bytes"`
+	DiskUsedBytes    uint64  `json:"disk_used_bytes"`
+	UplinkBps        uint64  `json:"uplink_bps"`
+	DownlinkBps      uint64  `json:"downlink_bps"`
+}
+
 type agentReportRequest struct {
-	NodeID          string   `json:"node_id"`
-	CollectedAtUnix int64    `json:"collected_at_unix"`
-	RuntimeState    string   `json:"runtime_state"`
-	ConfigHash      string   `json:"config_hash"`
-	LastError       string   `json:"last_error"`
-	AgentVersion    string   `json:"agent_version"`
-	SingboxVersion  string   `json:"singbox_version"`
-	CoreVersion     string   `json:"core_version"`
-	CoreCommit      string   `json:"core_commit"`
-	ClientType      string   `json:"client_type"`
-	ClientVersion   string   `json:"client_version"`
-	LuciVersion     string   `json:"luci_version"`
-	Capabilities    []string `json:"capabilities"`
-	Connections     *int64   `json:"connections"`
-	UplinkBytes     *int64   `json:"uplink_bytes"`
-	DownlinkBytes   *int64   `json:"downlink_bytes"`
-	CPUPercent      *float64 `json:"cpu_percent"`
-	MemoryRSSBytes  *int64   `json:"memory_rss_bytes"`
+	NodeID          string                  `json:"node_id"`
+	CollectedAtUnix int64                   `json:"collected_at_unix"`
+	RuntimeState    string                  `json:"runtime_state"`
+	ConfigHash      string                  `json:"config_hash"`
+	LastError       string                  `json:"last_error"`
+	AgentVersion    string                  `json:"agent_version"`
+	SingboxVersion  string                  `json:"singbox_version"`
+	CoreVersion     string                  `json:"core_version"`
+	CoreCommit      string                  `json:"core_commit"`
+	ClientType      string                  `json:"client_type"`
+	ClientVersion   string                  `json:"client_version"`
+	LuciVersion     string                  `json:"luci_version"`
+	Capabilities    []string                `json:"capabilities"`
+	Connections     *int64                  `json:"connections"`
+	UplinkBytes     *int64                  `json:"uplink_bytes"`
+	DownlinkBytes   *int64                  `json:"downlink_bytes"`
+	CPUPercent      *float64                `json:"cpu_percent"`
+	MemoryRSSBytes  *int64                  `json:"memory_rss_bytes"`
+	SysMetrics      *agentSysMetricsRequest `json:"sys_metrics"`
 }
 
 type agentConfigSyncRequest struct {
@@ -98,6 +109,9 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if applied {
+		s.publishNodeUpsert(req.NodeID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "applied": applied})
 }
 
@@ -140,6 +154,17 @@ func reportFromRequest(req agentReportRequest) store.NodeReport {
 		}
 		if req.MemoryRSSBytes != nil {
 			report.MemoryRSSBytes = *req.MemoryRSSBytes
+		}
+	}
+	if req.SysMetrics != nil {
+		report.SysMetrics = &store.NodeSysMetricsReport{
+			CPUPercent:       req.SysMetrics.CPUPercent,
+			MemoryTotalBytes: req.SysMetrics.MemoryTotalBytes,
+			MemoryUsedBytes:  req.SysMetrics.MemoryUsedBytes,
+			DiskTotalBytes:   req.SysMetrics.DiskTotalBytes,
+			DiskUsedBytes:    req.SysMetrics.DiskUsedBytes,
+			UplinkBps:        req.SysMetrics.UplinkBps,
+			DownlinkBps:      req.SysMetrics.DownlinkBps,
 		}
 	}
 	return report

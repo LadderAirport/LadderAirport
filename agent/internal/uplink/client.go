@@ -159,22 +159,17 @@ func New(cfg Config) (*Client, error) {
 }
 
 func (c *Client) Run(ctx context.Context) {
-	c.report(ctx)
 	c.syncConfig(ctx)
-	reportTick := time.NewTicker(c.cfg.ReportEvery)
-	defer reportTick.Stop()
 	configTick := time.NewTicker(c.jitter(c.cfg.ConfigEvery))
 	defer configTick.Stop()
 	// The command loop is a self-driving long-poll on its own goroutine so it
 	// dispatches queued operations within milliseconds without waiting on the
-	// report/config tickers.
+	// config ticker. Telemetry reporting runs independently in internal/telemetry.
 	go c.runCommandLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-reportTick.C:
-			c.report(ctx)
 		case <-configTick.C:
 			c.syncConfig(ctx)
 			configTick.Reset(c.jitter(c.cfg.ConfigEvery))

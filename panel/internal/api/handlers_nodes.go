@@ -112,6 +112,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.publishNodeUpsert(n.ID)
 	writeJSON(w, http.StatusCreated, n)
 }
 
@@ -209,6 +210,7 @@ func (s *Server) handleBootstrapNode(w http.ResponseWriter, r *http.Request) {
 	if upgradeVer == "" || upgradeVer == "latest" {
 		upgradeVer = rec
 	}
+	s.publishNodeUpsert(created.ID)
 	writeJSON(w, http.StatusCreated, nodeInstallResponse{
 		Node:                    *created,
 		Token:                   token,
@@ -395,6 +397,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.publishNodeUpsert(id)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -408,6 +411,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.publishNodeDelete(id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -774,6 +778,7 @@ func (s *Server) handleProbeNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.publishNodeUpsert(node.ID)
 	node.UplinkWSConnected = s.uplinkWSConnected(*node)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node":            node,

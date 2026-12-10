@@ -259,6 +259,10 @@ func main() {
 		log.Printf("外部源后台刷新已启用（间隔=%s）", subscription.BackgroundTick)
 		agg.RunBackground(context.Background(), subscription.BackgroundTick)
 	}()
+	go func() {
+		log.Printf("本地节点判活已启用（间隔=%s）", api.DefaultNodeLivenessInterval)
+		srv.RunNodeLivenessLoop(context.Background(), api.DefaultNodeLivenessInterval)
+	}()
 	go automationRunner.Run(context.Background())
 
 	// Retention cleanup: once at startup, then hourly.
@@ -270,9 +274,9 @@ func main() {
 				return
 			}
 			if summary.Total() > 0 {
-				log.Printf("数据清理完成：任务=%d，快照=%d，PKI 审计=%d，自动化审计=%d，注册令牌=%d",
+				log.Printf("数据清理完成：任务=%d，快照=%d，PKI 审计=%d，自动化审计=%d，注册令牌=%d，历史指标=%d",
 					summary.Tasks, summary.Snapshots, summary.PKIAuditLogs,
-					summary.AutomationAuditLogs, summary.EnrollmentTokens)
+					summary.AutomationAuditLogs, summary.EnrollmentTokens, summary.MetricsHistory)
 			}
 		}
 		prune()

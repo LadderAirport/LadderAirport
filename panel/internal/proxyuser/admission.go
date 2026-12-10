@@ -8,19 +8,29 @@ import (
 	"github.com/ladderairport/panel/internal/subscription"
 )
 
-// Plan maps inbounds to the users admitted on them. A user is admitted to an
-// inbound when one of the user's live subscriptions (enabled, not disabled)
-// exposes it, either as a standalone inbound or as a hop of an enabled chain
-// it includes — the same selection the subscription renderer uses.
+type nodeInboundKey struct {
+	nodeID    string
+	inboundID string
+}
+
+// Plan maps (node, inbound) pairs to the users admitted on them. A user is
+// admitted when one of the user's live subscriptions (enabled, not disabled)
+// exposes that node+inbound, either as a standalone entry or as a hop of an
+// enabled chain it includes — the same selection the subscription renderer uses.
 type Plan struct {
-	everywhere map[string]Identity            // user ID -> identity (IncludeAllInbounds)
-	byInbound  map[string]map[string]Identity // inbound ID -> user ID -> identity
+	everywhere    map[string]Identity                    // user ID -> identity (IncludeAllInbounds)
+	byInbound     map[string]map[string]Identity         // legacy inbound-only selection (all nodes)
+	byNodeInbound map[nodeInboundKey]map[string]Identity // (nodeID, inboundID) -> user ID -> identity
 }
 
 // BuildPlan computes the admission plan. Users with undecodable secrets are
 // reported as errors rather than silently dropped.
 func BuildPlan(users []store.ProxyUser, subs []store.Subscription, chains []store.ProxyChain) (*Plan, error) {
-	p := &Plan{everywhere: map[string]Identity{}, byInbound: map[string]map[string]Identity{}}
+	p := &Plan{
+		everywhere:    map[string]Identity{},
+		byInbound:     map[string]map[string]Identity{},
+		byNodeInbound: map[nodeInboundKey]map[string]Identity{},
+	}
 	byID := make(map[string]store.ProxyUser, len(users))
 	for _, u := range users {
 		byID[u.ID] = u
@@ -44,6 +54,10 @@ func BuildPlan(users []store.ProxyUser, subs []store.Subscription, chains []stor
 		if sub.IncludeStandalone {
 			if sub.IncludeAllInbounds {
 				p.everywhere[u.ID] = id
+			} else if len(sub.NodeInbounds) > 0 {
+				for _, ni := range sub.NodeInbounds {
+					p.addNodeInbound(ni.NodeID, ni.InboundID, id)
+				}
 			} else {
 				for _, inboundID := range sub.InboundIDs {
 					p.add(inboundID, id)
@@ -55,7 +69,11 @@ func BuildPlan(users []store.ProxyUser, subs []store.Subscription, chains []stor
 				return
 			}
 			for _, hop := range c.Hops {
-				p.add(hop.InboundID, id)
+				if hop.NodeID != "" {
+					p.addNodeInbound(hop.NodeID, hop.InboundID, id)
+				} else {
+					p.add(hop.InboundID, id)
+				}
 			}
 		}
 		if sub.IncludeAllChains {
@@ -85,9 +103,28 @@ func (p *Plan) add(inboundID string, id Identity) {
 	m[id.Name] = id
 }
 
-// UsersFor returns the users admitted on an inbound, sorted by name so the
-// generated node config (and its hash) is stable.
+func (p *Plan) addNodeInbound(nodeID, inboundID string, id Identity) {
+	if nodeID == "" || inboundID == "" {
+		return
+	}
+	key := nodeInboundKey{nodeID: nodeID, inboundID: inboundID}
+	m := p.byNodeInbound[key]
+	if m == nil {
+		m = map[string]Identity{}
+		p.byNodeInbound[key] = m
+	}
+	m[id.Name] = id
+}
+
+// UsersFor returns the users admitted on an inbound across all nodes (legacy
+// helper; prefer UsersForNodeInbound when node context is available).
 func (p *Plan) UsersFor(inboundID string) []Identity {
+	return p.UsersForNodeInbound("", inboundID)
+}
+
+// UsersForNodeInbound returns the users admitted on an inbound of a specific
+// node, sorted by name so the generated node config (and its hash) is stable.
+func (p *Plan) UsersForNodeInbound(nodeID, inboundID string) []Identity {
 	if p == nil {
 		return nil
 	}
@@ -97,6 +134,11 @@ func (p *Plan) UsersFor(inboundID string) []Identity {
 	}
 	for k, v := range p.byInbound[inboundID] {
 		merged[k] = v
+	}
+	if nodeID != "" {
+		for k, v := range p.byNodeInbound[nodeInboundKey{nodeID: nodeID, inboundID: inboundID}] {
+			merged[k] = v
+		}
 	}
 	out := make([]Identity, 0, len(merged))
 	for _, v := range merged {

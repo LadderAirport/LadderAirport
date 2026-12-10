@@ -13,6 +13,8 @@ const (
 	AuditRetentionDays = 90
 	// SnapshotsPerNode bounds config_snapshots kept per node.
 	SnapshotsPerNode = 20
+	// MetricsHistoryRetentionDays bounds node_metrics_history retention.
+	MetricsHistoryRetentionDays = 7
 )
 
 // PruneSummary reports how many rows each retention pass deleted.
@@ -22,20 +24,23 @@ type PruneSummary struct {
 	PKIAuditLogs        int64
 	AutomationAuditLogs int64
 	EnrollmentTokens    int64
+	MetricsHistory      int64
 }
 
 // Total returns the sum of all deleted rows.
 func (p PruneSummary) Total() int64 {
-	return p.Tasks + p.Snapshots + p.PKIAuditLogs + p.AutomationAuditLogs + p.EnrollmentTokens
+	return p.Tasks + p.Snapshots + p.PKIAuditLogs + p.AutomationAuditLogs + p.EnrollmentTokens + p.MetricsHistory
 }
 
 // PruneExpiredData deletes rows past their retention window: tasks older than
 // 30 days, config snapshots beyond the newest 20 per node, audit logs older
-// than 90 days, and used or expired PKI enrollment tokens.
+// than 90 days, used or expired PKI enrollment tokens, and node metrics history
+// older than 7 days.
 func (s *Store) PruneExpiredData(now time.Time) (PruneSummary, error) {
 	var summary PruneSummary
 	taskCutoff := now.AddDate(0, 0, -TaskRetentionDays).Unix()
 	auditCutoff := now.AddDate(0, 0, -AuditRetentionDays).Unix()
+	metricsCutoff := now.AddDate(0, 0, -MetricsHistoryRetentionDays).Unix()
 	nowUnix := now.Unix()
 
 	steps := []struct {
@@ -48,6 +53,7 @@ func (s *Store) PruneExpiredData(now time.Time) (PruneSummary, error) {
 		{`DELETE FROM pki_audit_logs WHERE created_at_unix < ?`, []any{auditCutoff}, &summary.PKIAuditLogs, "PKI 审计日志"},
 		{`DELETE FROM automation_audit_logs WHERE created_at_unix < ?`, []any{auditCutoff}, &summary.AutomationAuditLogs, "自动化审计日志"},
 		{`DELETE FROM pki_enrollment_tokens WHERE used_at_unix != 0 OR expires_at_unix < ?`, []any{nowUnix}, &summary.EnrollmentTokens, "注册令牌"},
+		{`DELETE FROM node_metrics_history WHERE collected_at_unix < ?`, []any{metricsCutoff}, &summary.MetricsHistory, "节点历史指标"},
 	}
 	for _, step := range steps {
 		res, err := s.db.Exec(step.stmt, step.args...)

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
+	"github.com/ladderairport/panel/internal/store"
 	agentv1 "github.com/ladderairport/proto/gen/go/agent/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -92,7 +94,27 @@ type sysMetricsResponse struct {
 	CollectedAtUnix int64   `json:"collected_at_unix"`
 }
 
+const sysMetricsCacheMaxAge = 60 * time.Second
+
 func (s *Server) handleNodeSysMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("live") != "1" {
+		if node, err := s.Store.GetNode(pathID(r)); err == nil && node.SysMetricsAtUnix > 0 {
+			if time.Since(time.Unix(node.SysMetricsAtUnix, 0)) <= sysMetricsCacheMaxAge {
+				w.Header().Set("Cache-Control", "no-store")
+				writeJSON(w, http.StatusOK, sysMetricsResponse{
+					CPUPercent:      node.SysCPUPercent,
+					MemoryTotal:     node.SysMemoryTotalBytes,
+					MemoryUsed:      node.SysMemoryUsedBytes,
+					DiskTotal:       node.SysDiskTotalBytes,
+					DiskUsed:        node.SysDiskUsedBytes,
+					UplinkBps:       node.SysUplinkBps,
+					DownlinkBps:     node.SysDownlinkBps,
+					CollectedAtUnix: node.SysMetricsAtUnix,
+				})
+				return
+			}
+		}
+	}
 	if s.enqueueIfUplink(w, r, capabilityNodeMetrics, cmdSysMetrics, nil) {
 		return
 	}
@@ -126,6 +148,55 @@ func (s *Server) handleNodeSysMetrics(w http.ResponseWriter, r *http.Request) {
 		UplinkBps:       resp.GetUplinkBps(),
 		DownlinkBps:     resp.GetDownlinkBps(),
 		CollectedAtUnix: resp.GetCollectedAtUnix(),
+	})
+}
+
+type nodeMetricsHistoryResponse struct {
+	NodeID string                   `json:"node_id"`
+	Range  string                   `json:"range"`
+	Points []store.NodeMetricsPoint `json:"points"`
+}
+
+func parseHistoryRange(raw string) (string, time.Duration, error) {
+	switch raw {
+	case "", "1h":
+		return "1h", time.Hour, nil
+	case "6h":
+		return "6h", 6 * time.Hour, nil
+	case "24h":
+		return "24h", 24 * time.Hour, nil
+	case "7d":
+		return "7d", 7 * 24 * time.Hour, nil
+	default:
+		return "", 0, fmt.Errorf("不支持的时间范围 %q（仅支持 1h、6h、24h、7d）", raw)
+	}
+}
+
+func (s *Server) handleNodeMetricsHistory(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r)
+	if _, err := s.Store.GetNode(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	rangeLabel, dur, err := parseHistoryRange(r.URL.Query().Get("range"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	since := time.Now().Add(-dur).Unix()
+	points, err := s.Store.ListNodeMetricsHistory(id, since, 240)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if points == nil {
+		points = []store.NodeMetricsPoint{}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, nodeMetricsHistoryResponse{
+		NodeID: id,
+		Range:  rangeLabel,
+		Points: points,
 	})
 }
 

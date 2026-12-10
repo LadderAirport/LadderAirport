@@ -1,6 +1,10 @@
 package store
 
-import "github.com/ladderairport/pkg/nodedns"
+import (
+	"strings"
+
+	"github.com/ladderairport/pkg/nodedns"
+)
 
 // PortMapping rewrites an agent listen port to the client-facing NAT/public port.
 // Used only when rendering subscriptions; agent configs still use the inbound listen port.
@@ -77,13 +81,22 @@ type Node struct {
 	// LuciVersion is the OpenWrt LuCI package version when the node reported one.
 	LuciVersion    string   `json:"luci_version"`
 	Capabilities   []string `json:"capabilities"`
-	Connections    int64    `json:"connections"`
-	UplinkBytes    int64    `json:"uplink_bytes"`
-	DownlinkBytes  int64    `json:"downlink_bytes"`
-	CPUPercent     float64  `json:"cpu_percent"`
-	MemoryRSSBytes int64    `json:"memory_rss_bytes"`
-	MetricsAtUnix  int64    `json:"metrics_at_unix"`
-	LastError      string   `json:"last_error,omitempty"`
+	Connections         int64    `json:"connections"`
+	UplinkBytes         int64    `json:"uplink_bytes"`
+	DownlinkBytes       int64    `json:"downlink_bytes"`
+	CPUPercent          float64  `json:"cpu_percent"`
+	MemoryRSSBytes      int64    `json:"memory_rss_bytes"`
+	MetricsAtUnix       int64    `json:"metrics_at_unix"`
+	SysCPUPercent       float64  `json:"sys_cpu_percent"`
+	SysMemoryTotalBytes uint64   `json:"sys_memory_total_bytes"`
+	SysMemoryUsedBytes  uint64   `json:"sys_memory_used_bytes"`
+	SysDiskTotalBytes   uint64   `json:"sys_disk_total_bytes"`
+	SysDiskUsedBytes    uint64   `json:"sys_disk_used_bytes"`
+	SysUplinkBps        uint64   `json:"sys_uplink_bps"`
+	SysDownlinkBps      uint64   `json:"sys_downlink_bps"`
+	SysMetricsAtUnix    int64    `json:"sys_metrics_at_unix"`
+	ReportLastSeenUnix  int64    `json:"report_last_seen_unix"`
+	LastError           string   `json:"last_error,omitempty"`
 	InboundCount   int      `json:"inbound_count,omitempty"` // filled by overview, not persisted
 	// UplinkWSConnected reports whether an uplink node currently holds a live
 	// WebSocket control channel. It is computed by the API from the uplink Hub
@@ -144,6 +157,35 @@ type NodeOperatorUpdate struct {
 	DesiredRuntime  *string         `json:"desired_runtime"`
 }
 
+// NodeSysMetricsReport carries host-level system metrics reported alongside
+// process metrics in a unified Agent telemetry report.
+type NodeSysMetricsReport struct {
+	CPUPercent       float64
+	MemoryTotalBytes uint64
+	MemoryUsedBytes  uint64
+	DiskTotalBytes   uint64
+	DiskUsedBytes    uint64
+	UplinkBps        uint64
+	DownlinkBps      uint64
+}
+
+// NodeMetricsPoint is a single time-series sample persisted in node_metrics_history.
+type NodeMetricsPoint struct {
+	CollectedAtUnix     int64   `json:"collected_at_unix"`
+	Connections         int64   `json:"connections"`
+	UplinkBytes         int64   `json:"uplink_bytes"`
+	DownlinkBytes       int64   `json:"downlink_bytes"`
+	ProcCPUPercent      float64 `json:"proc_cpu_percent"`
+	ProcMemoryRSSBytes  int64   `json:"proc_memory_rss_bytes"`
+	SysCPUPercent       float64 `json:"sys_cpu_percent"`
+	SysMemoryTotalBytes uint64  `json:"sys_memory_total_bytes"`
+	SysMemoryUsedBytes  uint64  `json:"sys_memory_used_bytes"`
+	SysDiskTotalBytes   uint64  `json:"sys_disk_total_bytes"`
+	SysDiskUsedBytes    uint64  `json:"sys_disk_used_bytes"`
+	SysUplinkBps        uint64  `json:"sys_uplink_bps"`
+	SysDownlinkBps      uint64  `json:"sys_downlink_bps"`
+}
+
 // NodeReport is a partial live update from an Agent HTTP report.
 type NodeReport struct {
 	CollectedAtUnix int64
@@ -166,6 +208,7 @@ type NodeReport struct {
 	DownlinkBytes   int64
 	CPUPercent      float64
 	MemoryRSSBytes  int64
+	SysMetrics      *NodeSysMetricsReport
 }
 
 // NormalizePortMappings drops invalid/identity rows and keeps the last mapping per listen_port.
@@ -329,14 +372,47 @@ type Settings struct {
 	TrustedProxyCIDRs string `json:"trusted_proxy_cidrs"`
 }
 
+// SubscriptionNodeInbound identifies a single protocol+machine proxy instance
+// (an inbound bound to a specific node) selected by a subscription.
+type SubscriptionNodeInbound struct {
+	NodeID    string `json:"node_id"`
+	InboundID string `json:"inbound_id"`
+}
+
+// NormalizeSubscriptionNodeInbounds trims whitespace, drops incomplete pairs,
+// and deduplicates while preserving order.
+func NormalizeSubscriptionNodeInbounds(in []SubscriptionNodeInbound) []SubscriptionNodeInbound {
+	if len(in) == 0 {
+		return []SubscriptionNodeInbound{}
+	}
+	seen := make(map[SubscriptionNodeInbound]struct{}, len(in))
+	out := make([]SubscriptionNodeInbound, 0, len(in))
+	for _, item := range in {
+		pair := SubscriptionNodeInbound{
+			NodeID:    strings.TrimSpace(item.NodeID),
+			InboundID: strings.TrimSpace(item.InboundID),
+		}
+		if pair.NodeID == "" || pair.InboundID == "" {
+			continue
+		}
+		if _, dup := seen[pair]; dup {
+			continue
+		}
+		seen[pair] = struct{}{}
+		out = append(out, pair)
+	}
+	return out
+}
+
 // Subscription is a client-facing share link.
 type Subscription struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Format             string   `json:"format,omitempty"` // legacy format (optional)
-	Token              string   `json:"token"`            // URL secret for public /sub/{token}
-	InboundIDs         []string `json:"inbound_ids"`      // selected IDs when IncludeAllInbounds is false
-	IncludeAllInbounds bool     `json:"include_all_inbounds"`
+	ID                 string                    `json:"id"`
+	Name               string                    `json:"name"`
+	Format             string                    `json:"format,omitempty"` // legacy format (optional)
+	Token              string                    `json:"token"`            // URL secret for public /sub/{token}
+	InboundIDs         []string                  `json:"inbound_ids"`      // legacy inbound-only selection
+	NodeInbounds       []SubscriptionNodeInbound `json:"node_inbounds"`    // selected (node_id, inbound_id) pairs when IncludeAllInbounds is false
+	IncludeAllInbounds bool                      `json:"include_all_inbounds"`
 	IncludeStandalone  bool     `json:"include_standalone"`
 	ChainIDs           []string `json:"chain_ids"`
 	IncludeAllChains   bool     `json:"include_all_chains"`

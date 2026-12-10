@@ -522,6 +522,26 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_route_plan_rules_chain
 			ON route_plan_rules(target_chain_id)`,
+		`CREATE TABLE IF NOT EXISTS node_metrics_history (
+			node_id TEXT NOT NULL,
+			collected_at_unix INTEGER NOT NULL,
+			connections INTEGER NOT NULL DEFAULT 0,
+			uplink_bytes INTEGER NOT NULL DEFAULT 0,
+			downlink_bytes INTEGER NOT NULL DEFAULT 0,
+			proc_cpu_percent REAL NOT NULL DEFAULT 0,
+			proc_memory_rss_bytes INTEGER NOT NULL DEFAULT 0,
+			sys_cpu_percent REAL NOT NULL DEFAULT 0,
+			sys_memory_total_bytes INTEGER NOT NULL DEFAULT 0,
+			sys_memory_used_bytes INTEGER NOT NULL DEFAULT 0,
+			sys_disk_total_bytes INTEGER NOT NULL DEFAULT 0,
+			sys_disk_used_bytes INTEGER NOT NULL DEFAULT 0,
+			sys_uplink_bps INTEGER NOT NULL DEFAULT 0,
+			sys_downlink_bps INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (node_id, collected_at_unix),
+			FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_node_metrics_history_ts
+			ON node_metrics_history(collected_at_unix)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -600,12 +620,22 @@ func (s *Store) migrate() error {
 		`ALTER TABLE subscriptions ADD COLUMN route_plan_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE subscriptions ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE subscriptions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE subscriptions ADD COLUMN node_inbounds_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE dns_accounts ADD COLUMN zone TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_domains ADD COLUMN manual_cname TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_domains ADD COLUMN desired_cname TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_domains ADD COLUMN observed_cname_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE managed_domains ADD COLUMN provider_record_cname_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE managed_domains ADD COLUMN created_cname_by_panel INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_cpu_percent REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_memory_total_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_memory_used_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_disk_total_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_disk_used_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_uplink_bps INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_downlink_bps INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN sys_metrics_at_unix INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN report_last_seen_unix INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alters {
 		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on existing DBs
@@ -1029,6 +1059,10 @@ func (s *Store) UpdateNodeOperatorFields(id string, update NodeOperatorUpdate) e
 	return nil
 }
 
+// MetricsHistorySampleInterval throttles node_metrics_history persistence to at
+// most one sample per node per minute while keeping real-time snapshots at 15s.
+const MetricsHistorySampleInterval int64 = 60
+
 // ApplyNodeReport updates only report/live columns. Older collected_at_unix samples are dropped.
 func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) {
 	if nodeID == "" {
@@ -1039,6 +1073,11 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 	}
 	if report.Connections < 0 || report.UplinkBytes < 0 || report.DownlinkBytes < 0 || report.MemoryRSSBytes < 0 {
 		return false, fmt.Errorf("上报指标不能为负数")
+	}
+	if report.SysMetrics != nil {
+		if report.SysMetrics.CPUPercent < 0 || report.SysMetrics.CPUPercent > 100 {
+			return false, fmt.Errorf("系统 CPU 使用率无效")
+		}
 	}
 	collected := report.CollectedAtUnix
 	if collected < 0 {
@@ -1068,6 +1107,19 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 	updateMetrics := 0
 	if report.HasMetrics {
 		updateMetrics = 1
+	}
+	updateSys := 0
+	var sysCPU float64
+	var sysMemTotal, sysMemUsed, sysDiskTotal, sysDiskUsed, sysUpBps, sysDownBps int64
+	if report.SysMetrics != nil {
+		updateSys = 1
+		sysCPU = report.SysMetrics.CPUPercent
+		sysMemTotal = int64(report.SysMetrics.MemoryTotalBytes)
+		sysMemUsed = int64(report.SysMetrics.MemoryUsedBytes)
+		sysDiskTotal = int64(report.SysMetrics.DiskTotalBytes)
+		sysDiskUsed = int64(report.SysMetrics.DiskUsedBytes)
+		sysUpBps = int64(report.SysMetrics.UplinkBps)
+		sysDownBps = int64(report.SysMetrics.DownlinkBps)
 	}
 	updateHash := 0
 	if report.ConfigHash != "" {
@@ -1115,6 +1167,14 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 			cpu_percent = CASE WHEN ? != 0 THEN ? ELSE cpu_percent END,
 			memory_rss_bytes = CASE WHEN ? != 0 THEN ? ELSE memory_rss_bytes END,
 			metrics_at_unix = CASE WHEN ? != 0 THEN ? ELSE metrics_at_unix END,
+			sys_cpu_percent = CASE WHEN ? != 0 THEN ? ELSE sys_cpu_percent END,
+			sys_memory_total_bytes = CASE WHEN ? != 0 THEN ? ELSE sys_memory_total_bytes END,
+			sys_memory_used_bytes = CASE WHEN ? != 0 THEN ? ELSE sys_memory_used_bytes END,
+			sys_disk_total_bytes = CASE WHEN ? != 0 THEN ? ELSE sys_disk_total_bytes END,
+			sys_disk_used_bytes = CASE WHEN ? != 0 THEN ? ELSE sys_disk_used_bytes END,
+			sys_uplink_bps = CASE WHEN ? != 0 THEN ? ELSE sys_uplink_bps END,
+			sys_downlink_bps = CASE WHEN ? != 0 THEN ? ELSE sys_downlink_bps END,
+			sys_metrics_at_unix = CASE WHEN ? != 0 THEN ? ELSE sys_metrics_at_unix END,
 			capabilities_json = CASE WHEN ? != 0 THEN ? ELSE capabilities_json END,
 			agent_version = CASE WHEN ? != 0 THEN ? ELSE agent_version END,
 			singbox_version = CASE WHEN ? != 0 THEN ? ELSE singbox_version END,
@@ -1123,9 +1183,10 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 			client_type = CASE WHEN ? != 0 THEN ? ELSE client_type END,
 			client_version = CASE WHEN ? != 0 THEN ? ELSE client_version END,
 			luci_version = CASE WHEN ? != 0 THEN ? ELSE luci_version END,
-			uplink_last_seen_unix = ?,
+			uplink_last_seen_unix = CASE WHEN control_mode = ? THEN ? ELSE uplink_last_seen_unix END,
+			report_last_seen_unix = ?,
 			updated_at_unix = ?
-		WHERE id = ? AND uplink_last_seen_unix <= ?`,
+		WHERE id = ? AND MAX(report_last_seen_unix, uplink_last_seen_unix) <= ?`,
 		report.Status, report.Status,
 		collected,
 		report.RuntimeState, report.RuntimeState,
@@ -1137,6 +1198,14 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 		updateMetrics, report.CPUPercent,
 		updateMetrics, report.MemoryRSSBytes,
 		updateMetrics, collected,
+		updateSys, sysCPU,
+		updateSys, sysMemTotal,
+		updateSys, sysMemUsed,
+		updateSys, sysDiskTotal,
+		updateSys, sysDiskUsed,
+		updateSys, sysUpBps,
+		updateSys, sysDownBps,
+		updateSys, collected,
 		updateCaps, capsJSON,
 		updateAgent, report.AgentVersion,
 		updateSingbox, report.SingboxVersion,
@@ -1145,6 +1214,7 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 		updateClientType, report.ClientType,
 		updateClientVersion, report.ClientVersion,
 		updateLuci, report.LuciVersion,
+		ControlModeUplink, collected,
 		collected, now,
 		nodeID, collected,
 	)
@@ -1162,7 +1232,152 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 		}
 		return false, nil
 	}
+	if report.HasMetrics || report.SysMetrics != nil {
+		_ = s.recordMetricsHistoryIfDue(nodeID, collected)
+	}
 	return true, nil
+}
+
+func (s *Store) recordMetricsHistoryIfDue(nodeID string, collected int64) error {
+	var latest int64
+	err := s.db.QueryRow(
+		`SELECT COALESCE(MAX(collected_at_unix), 0) FROM node_metrics_history WHERE node_id = ?`,
+		nodeID,
+	).Scan(&latest)
+	if err != nil {
+		return err
+	}
+	if latest > 0 && collected-latest < MetricsHistorySampleInterval {
+		return nil
+	}
+	_, err = s.db.Exec(`
+		INSERT OR REPLACE INTO node_metrics_history (
+			node_id, collected_at_unix,
+			connections, uplink_bytes, downlink_bytes, proc_cpu_percent, proc_memory_rss_bytes,
+			sys_cpu_percent, sys_memory_total_bytes, sys_memory_used_bytes,
+			sys_disk_total_bytes, sys_disk_used_bytes, sys_uplink_bps, sys_downlink_bps
+		)
+		SELECT
+			id, ?,
+			connections, uplink_bytes, downlink_bytes, cpu_percent, memory_rss_bytes,
+			sys_cpu_percent, sys_memory_total_bytes, sys_memory_used_bytes,
+			sys_disk_total_bytes, sys_disk_used_bytes, sys_uplink_bps, sys_downlink_bps
+		FROM nodes WHERE id = ?`,
+		collected, nodeID,
+	)
+	return err
+}
+
+// ListNodeMetricsHistory returns time-series metrics samples for nodeID since
+// sinceUnix in ascending timestamp order. When maxPoints > 0 and more rows
+// exist, results are evenly downsampled while keeping the first and last point.
+func (s *Store) ListNodeMetricsHistory(nodeID string, sinceUnix int64, maxPoints int) ([]NodeMetricsPoint, error) {
+	if nodeID == "" {
+		return nil, fmt.Errorf("必须提供节点 ID")
+	}
+	rows, err := s.db.Query(`
+		SELECT
+			collected_at_unix, connections, uplink_bytes, downlink_bytes,
+			proc_cpu_percent, proc_memory_rss_bytes,
+			sys_cpu_percent, sys_memory_total_bytes, sys_memory_used_bytes,
+			sys_disk_total_bytes, sys_disk_used_bytes, sys_uplink_bps, sys_downlink_bps
+		FROM node_metrics_history
+		WHERE node_id = ? AND collected_at_unix >= ?
+		ORDER BY collected_at_unix ASC`,
+		nodeID, sinceUnix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询节点历史指标失败：%w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]NodeMetricsPoint, 0)
+	for rows.Next() {
+		var p NodeMetricsPoint
+		var memTotal, memUsed, diskTotal, diskUsed, upBps, downBps int64
+		if err := rows.Scan(
+			&p.CollectedAtUnix, &p.Connections, &p.UplinkBytes, &p.DownlinkBytes,
+			&p.ProcCPUPercent, &p.ProcMemoryRSSBytes,
+			&p.SysCPUPercent, &memTotal, &memUsed,
+			&diskTotal, &diskUsed, &upBps, &downBps,
+		); err != nil {
+			return nil, fmt.Errorf("解析节点历史指标失败：%w", err)
+		}
+		p.SysMemoryTotalBytes = uint64(max(0, memTotal))
+		p.SysMemoryUsedBytes = uint64(max(0, memUsed))
+		p.SysDiskTotalBytes = uint64(max(0, diskTotal))
+		p.SysDiskUsedBytes = uint64(max(0, diskUsed))
+		p.SysUplinkBps = uint64(max(0, upBps))
+		p.SysDownlinkBps = uint64(max(0, downBps))
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取节点历史指标失败：%w", err)
+	}
+	if maxPoints > 1 && len(out) > maxPoints {
+		sampled := make([]NodeMetricsPoint, 0, maxPoints)
+		lastIdx := len(out) - 1
+		for i := 0; i < maxPoints; i++ {
+			idx := i * lastIdx / (maxPoints - 1)
+			sampled = append(sampled, out[idx])
+		}
+		return sampled, nil
+	}
+	return out, nil
+}
+
+// MarkStaleReportedNodesUnreachable atomically marks online nodes whose latest
+// active report (push or uplink) is older than cutoffUnix as unreachable, and
+// returns the IDs of nodes whose status actually changed. Legacy push nodes
+// that have never reported (report_last_seen_unix = 0 and uplink_last_seen_unix = 0)
+// are left untouched.
+func (s *Store) MarkStaleReportedNodesUnreachable(cutoffUnix int64, lastError string) ([]string, error) {
+	rows, err := s.db.Query(`
+		SELECT id FROM nodes
+		WHERE status IN ('online', 'running')
+		  AND MAX(report_last_seen_unix, uplink_last_seen_unix) > 0
+		  AND MAX(report_last_seen_unix, uplink_last_seen_unix) < ?`,
+		cutoffUnix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询超时上报节点失败：%w", err)
+	}
+	var candidates []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	now := nowUnix()
+	changed := make([]string, 0, len(candidates))
+	for _, id := range candidates {
+		res, err := s.db.Exec(`
+			UPDATE nodes SET status = 'unreachable', last_error = ?, updated_at_unix = ?
+			WHERE id = ? AND status IN ('online', 'running')
+			  AND MAX(report_last_seen_unix, uplink_last_seen_unix) > 0
+			  AND MAX(report_last_seen_unix, uplink_last_seen_unix) < ?`,
+			lastError, now, id, cutoffUnix,
+		)
+		if err != nil {
+			return changed, fmt.Errorf("标记超时节点不可达失败：%w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = append(changed, id)
+		}
+	}
+	return changed, nil
 }
 
 // MarkUplinkUnreachable sets status only when the newest accepted report is still older
@@ -1273,6 +1488,7 @@ func scanNode(row interface {
 	var capabilitiesJSON string
 	var ddnsEnabled int
 	var dnsJSON string
+	var sysMemTotal, sysMemUsed, sysDiskTotal, sysDiskUsed, sysUpBps, sysDownBps int64
 	err := row.Scan(
 		&n.ID, &n.Name, &n.Address, &n.GRPCPort, &n.Token, &labelsJSON, &n.PKICABundlePEM,
 		&n.PKICertSerial, &n.PKINotAfter,
@@ -1283,10 +1499,18 @@ func scanNode(row interface {
 		&ddnsEnabled, &n.ControlMode, &n.DesiredRuntime, &n.UplinkLastSeenUnix, &n.CreatedAtUnix, &n.UpdatedAtUnix,
 		&n.CoreVersion, &n.CoreCommit, &n.ClientType, &n.ClientVersion, &n.LuciVersion,
 		&dnsJSON,
+		&n.SysCPUPercent, &sysMemTotal, &sysMemUsed, &sysDiskTotal, &sysDiskUsed,
+		&sysUpBps, &sysDownBps, &n.SysMetricsAtUnix, &n.ReportLastSeenUnix,
 	)
 	if err != nil {
 		return nil, err
 	}
+	n.SysMemoryTotalBytes = uint64(max(0, sysMemTotal))
+	n.SysMemoryUsedBytes = uint64(max(0, sysMemUsed))
+	n.SysDiskTotalBytes = uint64(max(0, sysDiskTotal))
+	n.SysDiskUsedBytes = uint64(max(0, sysDiskUsed))
+	n.SysUplinkBps = uint64(max(0, sysUpBps))
+	n.SysDownlinkBps = uint64(max(0, sysDownBps))
 	n.DDNSEnabled = ddnsEnabled != 0
 	if n.ControlMode == "" {
 		n.ControlMode = ControlModePush
@@ -1321,7 +1545,9 @@ const nodeSelectCols = `id, name, address, grpc_port, token, labels_json, pki_ca
 	connections, uplink_bytes, downlink_bytes, cpu_percent, memory_rss_bytes,
 	metrics_at_unix, last_error, egress_interface, public_address, port_mappings_json, capabilities_json,
 	ddns_enabled, control_mode, desired_runtime, uplink_last_seen_unix, created_at_unix, updated_at_unix,
-	core_version, core_commit, client_type, client_version, luci_version, dns_json`
+	core_version, core_commit, client_type, client_version, luci_version, dns_json,
+	sys_cpu_percent, sys_memory_total_bytes, sys_memory_used_bytes, sys_disk_total_bytes, sys_disk_used_bytes,
+	sys_uplink_bps, sys_downlink_bps, sys_metrics_at_unix, report_last_seen_unix`
 
 func (s *Store) GetNode(id string) (*Node, error) {
 	row := s.db.QueryRow(`SELECT `+nodeSelectCols+` FROM nodes WHERE id = ?`, id)
@@ -1854,7 +2080,7 @@ func (s *Store) admissionFingerprint() (string, error) {
 		`SELECT id || ':' || enabled || ':' || secret FROM proxy_users ORDER BY id`,
 		`SELECT id || ':' || user_id || ':' || enabled || ':' || disabled || ':' ||
 			include_standalone || ':' || COALESCE(include_all_inbounds, 1) || ':' || inbound_ids_json || ':' ||
-			include_all_chains || ':' || chain_ids_json
+			node_inbounds_json || ':' || include_all_chains || ':' || chain_ids_json
 		FROM subscriptions WHERE user_id != '' ORDER BY id`,
 		`SELECT node_id || ':' || admission_only || ':' || internal_secret FROM node_admission ORDER BY node_id`,
 	}
@@ -2276,8 +2502,10 @@ func (s *Store) CreateSubscription(sub *Subscription) error {
 	if sub.InboundIDs == nil {
 		sub.InboundIDs = []string{}
 	}
+	sub.NodeInbounds = NormalizeSubscriptionNodeInbounds(sub.NodeInbounds)
 	if sub.IncludeAllInbounds {
 		sub.InboundIDs = []string{}
+		sub.NodeInbounds = []SubscriptionNodeInbound{}
 	}
 	if sub.ChainIDs == nil {
 		sub.ChainIDs = []string{}
@@ -2289,17 +2517,21 @@ func (s *Store) CreateSubscription(sub *Subscription) error {
 	if err != nil {
 		return err
 	}
+	nodeInboundsJSON, err := marshalJSON(sub.NodeInbounds)
+	if err != nil {
+		return err
+	}
 	chainIDsJSON, err := marshalJSON(sub.ChainIDs)
 	if err != nil {
 		return err
 	}
 	_, err = s.db.Exec(`
 		INSERT INTO subscriptions (
-			id, name, format, token, inbound_ids_json, include_all_inbounds,
+			id, name, format, token, inbound_ids_json, node_inbounds_json, include_all_inbounds,
 			include_standalone, chain_ids_json, include_all_chains,
 			route_plan_id, enabled, disabled, user_id, created_at_unix, updated_at_unix
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sub.ID, sub.Name, sub.Format, sub.Token, idsJSON, boolToInt(sub.IncludeAllInbounds),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sub.ID, sub.Name, sub.Format, sub.Token, idsJSON, nodeInboundsJSON, boolToInt(sub.IncludeAllInbounds),
 		boolToInt(sub.IncludeStandalone), chainIDsJSON, boolToInt(sub.IncludeAllChains),
 		sub.RoutePlanID, boolToInt(sub.Enabled), boolToInt(sub.Disabled), sub.UserID, sub.CreatedAtUnix, sub.UpdatedAtUnix,
 	)
@@ -2317,8 +2549,10 @@ func (s *Store) UpdateSubscription(sub *Subscription) error {
 	if sub.InboundIDs == nil {
 		sub.InboundIDs = []string{}
 	}
+	sub.NodeInbounds = NormalizeSubscriptionNodeInbounds(sub.NodeInbounds)
 	if sub.IncludeAllInbounds {
 		sub.InboundIDs = []string{}
+		sub.NodeInbounds = []SubscriptionNodeInbound{}
 	}
 	if sub.ChainIDs == nil {
 		sub.ChainIDs = []string{}
@@ -2330,17 +2564,21 @@ func (s *Store) UpdateSubscription(sub *Subscription) error {
 	if err != nil {
 		return err
 	}
+	nodeInboundsJSON, err := marshalJSON(sub.NodeInbounds)
+	if err != nil {
+		return err
+	}
 	chainIDsJSON, err := marshalJSON(sub.ChainIDs)
 	if err != nil {
 		return err
 	}
 	res, err := s.db.Exec(`
 		UPDATE subscriptions SET
-			name=?, format=?, token=?, inbound_ids_json=?, include_all_inbounds=?,
+			name=?, format=?, token=?, inbound_ids_json=?, node_inbounds_json=?, include_all_inbounds=?,
 			include_standalone=?, chain_ids_json=?, include_all_chains=?,
 			route_plan_id=?, enabled=?, disabled=?, user_id=?, updated_at_unix=?
 		WHERE id=?`,
-		sub.Name, sub.Format, sub.Token, idsJSON, boolToInt(sub.IncludeAllInbounds),
+		sub.Name, sub.Format, sub.Token, idsJSON, nodeInboundsJSON, boolToInt(sub.IncludeAllInbounds),
 		boolToInt(sub.IncludeStandalone), chainIDsJSON, boolToInt(sub.IncludeAllChains),
 		sub.RoutePlanID, boolToInt(sub.Enabled), boolToInt(sub.Disabled), sub.UserID, sub.UpdatedAtUnix, sub.ID,
 	)
@@ -2366,7 +2604,7 @@ func (s *Store) DeleteSubscription(id string) error {
 	return nil
 }
 
-const subscriptionSelectCols = `id, name, format, token, inbound_ids_json, COALESCE(include_all_inbounds, 1),
+const subscriptionSelectCols = `id, name, format, token, inbound_ids_json, node_inbounds_json, COALESCE(include_all_inbounds, 1),
 	include_standalone, chain_ids_json, include_all_chains,
 	route_plan_id, enabled, disabled, user_id, created_at_unix, updated_at_unix`
 
@@ -2411,10 +2649,10 @@ func scanSubscription(row interface {
 	Scan(dest ...any) error
 }) (*Subscription, error) {
 	var sub Subscription
-	var idsJSON, chainIDsJSON string
+	var idsJSON, nodeInboundsJSON, chainIDsJSON string
 	var enabled, includeAll, includeStandalone, includeAllChains, disabled int
 	err := row.Scan(
-		&sub.ID, &sub.Name, &sub.Format, &sub.Token, &idsJSON, &includeAll,
+		&sub.ID, &sub.Name, &sub.Format, &sub.Token, &idsJSON, &nodeInboundsJSON, &includeAll,
 		&includeStandalone, &chainIDsJSON, &includeAllChains,
 		&sub.RoutePlanID, &enabled, &disabled, &sub.UserID, &sub.CreatedAtUnix, &sub.UpdatedAtUnix,
 	)
@@ -2433,6 +2671,11 @@ func scanSubscription(row interface {
 	if err := unmarshalJSON(idsJSON, &sub.InboundIDs); err != nil {
 		return nil, fmt.Errorf("解析入站 ID 列表失败：%w", err)
 	}
+	sub.NodeInbounds = []SubscriptionNodeInbound{}
+	if err := unmarshalJSON(nodeInboundsJSON, &sub.NodeInbounds); err != nil {
+		return nil, fmt.Errorf("解析节点入站列表失败：%w", err)
+	}
+	sub.NodeInbounds = NormalizeSubscriptionNodeInbounds(sub.NodeInbounds)
 	sub.ChainIDs = []string{}
 	if err := unmarshalJSON(chainIDsJSON, &sub.ChainIDs); err != nil {
 		return nil, fmt.Errorf("解析代理链 ID 列表失败：%w", err)

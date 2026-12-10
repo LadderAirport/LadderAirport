@@ -32,9 +32,12 @@ uplink 模式反过来由 Agent 主动出站访问 Panel：HTTP 上报，再用 
 - **认证层**：uplink 端点用节点长期控制令牌（`Authorization: Bearer <token>`），Panel 侧以常量时间比对，拒绝空令牌。这些端点免 admin 会话，但必须通过节点令牌校验；错误令牌返回 `401`。
 - 默认 uplink 只需要 `-panel-url` / `-node-id` / `LADDER_TOKEN`。管理面证书只在 push，或显式打开 `LADDER_UPLINK_SERVE_GRPC` 时才初始化。
 
-## 数据上报
+## 数据上报（与控制面解耦）
 
-`POST /api/v1/agent/report`（Agent → Panel，默认每 15 秒一次）。请求体（可选指标字段用指针区分「未上报」与「零值」）：
+从 `telemetry-v1` 起，**push 与 uplink 节点统一通过独立的 Agent 数据上报协程（`agent/internal/telemetry`）走 HTTP 上报**，与控制面（push 的 mTLS gRPC、uplink 的 WebSocket / config-sync）彻底解耦：
+
+- **控制面**：只承载配置下发、启停、诊断探测、日志流、证书/FRPS/BBR 等即时控制操作；WebSocket 不再发送周期性 `report` 帧（Panel 侧保留接收逻辑以兼容旧版 uplink Agent）。
+- **数据上报面**：`POST /api/v1/agent/report`（Agent → Panel，默认每 15 秒一次，可用 `LADDER_REPORT_INTERVAL` 覆盖）。请求体同时携带进程运行指标与可选的整机 `sys_metrics`（可选指标字段用指针区分「未上报」与「零值」）：
 
 ```json
 {
@@ -43,28 +46,37 @@ uplink 模式反过来由 Agent 主动出站访问 Panel：HTTP 上报，再用 
   "runtime_state": "running",
   "config_hash": "...",
   "last_error": "",
-  "agent_version": "v0.15.12",
-  "core_version": "v0.15.12",
+  "agent_version": "v0.16.0",
+  "core_version": "v0.16.0",
   "core_commit": "2372916",
   "client_type": "linux",
-  "client_version": "v0.15.12",
+  "client_version": "v0.16.0",
   "singbox_version": "...",
-  "capabilities": ["uplink-v1", "..."],
+  "capabilities": ["telemetry-v1", "uplink-v1", "..."],
   "connections": 12,
   "uplink_bytes": 0,
   "downlink_bytes": 0,
   "cpu_percent": 3.1,
-  "memory_rss_bytes": 0
+  "memory_rss_bytes": 0,
+  "sys_metrics": {
+    "cpu_percent": 18.5,
+    "memory_total_bytes": 2147483648,
+    "memory_used_bytes": 805306368,
+    "disk_total_bytes": 42949672960,
+    "disk_used_bytes": 12884901888,
+    "uplink_bps": 1250000,
+    "downlink_bps": 8400000
+  }
 }
 ```
 
-Panel 侧 `ApplyNodeReport` 的处理要点：
+Panel 侧处理要点：
 
-- **单调时间戳防乱序**：仅当 `collected_at_unix >= 已记录的 uplink_last_seen_unix` 才写入，旧样本直接丢弃（响应 `applied=false`）。允许最多 300 秒时钟偏移，超前太多的时间戳拒绝。
-- **部分更新**：用 SQL `CASE WHEN` 只更新本次真正带上来的列（能力、指标、配置哈希、版本各自独立判断），避免一次心跳把其它字段清空。`core_version`、`core_commit`、`client_type`、`client_version`、`luci_version` 同样只在非空时写入；旧客户端不带这些字段时，已保存的值保持不变。
-- **版本拆分**：`agent_version` 与 `core_version` 都是上游 Ladder 核心版本（`git describe --tags --always`：精确标签为 `vX.Y.Z`，超前提交为 `vX.Y.Z-N-gSHA`）。过期判断只比较核心版本和主仓 Release 标签。`client_type` 为 `linux`、`android` 或 `openwrt`；缺省不猜测平台。`client_version` 是外壳版本（Android `versionName`、OpenWrt `PKG_VERSION-rN`）。`luci_version` 仅 OpenWrt 在装了 LuCI 时上报，空值省略。`android` 与 `openwrt` 不接受 Linux 发布包远程升级。旧 Panel 忽略多出来的 JSON 键；新 Panel 在 `core_version` 为空时用 `agent_version` 充当核心版本。WebSocket 上报使用同一组 JSON 键。gRPC `PingResponse` 用新字段号携带同名信息：`core_version = 5`、`core_commit = 6`、`client_type = 7`、`client_version = 8`、`luci_version = 9`。
-- **状态刷新**：接受上报即置节点 `status=online`，刷新 `last_seen_unix` 与 `uplink_last_seen_unix`。
-- **数值校验**：CPU 百分比限定 0–100，连接数 / 流量 / 内存等不得为负，非法值拒绝，防脏数据。
+- **单调时间戳防乱序**：仅当 `collected_at_unix >= max(report_last_seen_unix, uplink_last_seen_unix)` 才写入，旧样本直接丢弃（响应 `applied=false`）。允许最多 300 秒时钟偏移，超前太多的时间戳拒绝。
+- **部分更新与时序留存**：用 SQL `CASE WHEN` 只更新本次真正带上来的列，不覆盖运维字段；同时按每节点 60 秒节流写入 `node_metrics_history` 表，保留最近 7 天（由 `PruneExpiredData` 每小时自动清理），通过 `GET /api/v1/nodes/{id}/metrics/history?range=1h|6h|24h|7d` 供前端展示历史趋势。
+- **本地判活与 SSE 推送**：Panel 后台 `RunNodeLivenessLoop` 每 15 秒纯本地检查数据库，对超过 45 秒未上报的节点标记 `unreachable`（不发起 gRPC 轮询，且不误杀从未主动上报的旧版 push 节点）。节点上报、判活变更与 CRUD 事件通过 `GET /api/v1/fleet/events`（SSE）实时推送到前端。
+- **版本拆分**：`agent_version` 与 `core_version` 都是上游 Ladder 核心版本（`git describe --tags --always`：精确标签为 `vX.Y.Z`，超前提交为 `vX.Y.Z-N-gSHA`）。过期判断只比较核心版本和主仓 Release 标签。`client_type` 为 `linux`、`android` 或 `openwrt`；缺省不猜测平台。`client_version` 是外壳版本（Android `versionName`、OpenWrt `PKG_VERSION-rN`）。`luci_version` 仅 OpenWrt 在装了 LuCI 时上报，空值省略。`android` 与 `openwrt` 不接受 Linux 发布包远程升级。旧 Panel 忽略多出来的 JSON 键；新 Panel 在 `core_version` 为空时用 `agent_version` 充当核心版本。gRPC `PingResponse` 用新字段号携带同名信息：`core_version = 5`、`core_commit = 6`、`client_type = 7`、`client_version = 8`、`luci_version = 9`。
+- **数值校验**：进程与系统 CPU 百分比限定 0–100，连接数 / 流量 / 内存等不得为负，非法值拒绝，防脏数据。
 
 ## 配置下发
 
