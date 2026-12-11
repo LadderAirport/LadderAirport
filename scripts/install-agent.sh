@@ -130,8 +130,7 @@ detect_arch() {
 }
 
 # --- download from GitHub Release ---
-# Progress/status MUST go to stderr; only the binary path is printed on stdout
-# (callers capture via SRC="$(resolve_binary)").
+# Resolve in the main shell so its EXIT trap owns the download directory.
 download_release_binary() {
   need_cmd curl
   local arch asset tag url
@@ -191,22 +190,20 @@ download_release_binary() {
       echo "WARNING: 下载文件可能不是 Linux ELF 可执行文件" >&2
     fi
   fi
-  # stdout: path only
-  printf '%s\n' "${dest}"
+  BIN_SRC="${dest}"
 }
 
 resolve_binary() {
   if [[ -n "${BIN_SRC}" ]]; then
     [[ -f "${BIN_SRC}" ]] || die "文件不存在: ${BIN_SRC}"
     echo "==> 使用本地文件: ${BIN_SRC}" >&2
-    printf '%s\n' "${BIN_SRC}"
     return
   fi
 
   if [[ "${FROM}" == "local" ]]; then
     if [[ -n "${ROOT}" && -x "${ROOT}/bin/ladder-agent" ]]; then
       echo "==> 使用仓库 bin/ladder-agent" >&2
-      printf '%s\n' "${ROOT}/bin/ladder-agent"
+      BIN_SRC="${ROOT}/bin/ladder-agent"
       return
     fi
     [[ -n "${ROOT}" ]] || die "LADDER_FROM=local 需要在仓库内执行脚本"
@@ -216,7 +213,7 @@ resolve_binary() {
     fi
     need_cmd go
     (cd "${ROOT}" && make agent) >&2
-    printf '%s\n' "${ROOT}/bin/ladder-agent"
+    BIN_SRC="${ROOT}/bin/ladder-agent"
     return
   fi
 
@@ -866,9 +863,8 @@ do_install() {
 
   ensure_user_and_dirs
 
-  local src
-  src="$(resolve_binary)"
-  install_binary "${src}"
+  resolve_binary
+  install_binary "${BIN_SRC}"
 
   if skip_management_tls; then
     if [[ -n "${ENROLL_TOKEN}" || -z "${TOKEN}" ]]; then
@@ -984,9 +980,8 @@ do_upgrade() {
   fi
   ensure_user_and_dirs
 
-  local src
-  src="$(resolve_binary)"
-  install_binary "${src}"
+  resolve_binary
+  install_binary "${BIN_SRC}"
 
   write_unit
   enable_and_restart
