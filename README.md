@@ -21,6 +21,8 @@
 - **DNS / ACME**：AliDNS、DNSPod、Cloudflare 自动解析；DNS-01 自动签发和续期协议 TLS 证书，私钥只留在 Agent
 - **部署**：一键装成 systemd 服务；OpenWrt 路由节点见兄弟仓 [LadderAirportOpenwrt](https://github.com/LadderAirport/LadderAirportOpenwrt)
 
+节点列表按 Agent 核心版本提示升级。基于某个正式标签的后续提交，只有在出现更新的正式版本时才会提示升级。
+
 ## 快速安装
 
 无需克隆仓库，从 [GitHub Release](https://github.com/LadderAirport/LadderAirport/releases) 拉最新二进制。

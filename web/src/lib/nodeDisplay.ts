@@ -207,6 +207,9 @@ export function normalizeVersion(v?: string | null): string {
     .toLowerCase()
 }
 
+// git describe --tags --always [--dirty] for a commit ahead of a stable tag.
+const stableTagDescendant = /^[vV]?\d+\.\d+\.\d+-[1-9]\d*-g[0-9a-f]{4,64}(-dirty)?$/
+
 /**
  * True when current agent version should be upgraded to recommended.
  * Uses semver ordering: 0.2.0 < 0.3.1; 0.3.1-rc.1 < 0.3.1; 0.4.0 is NOT outdated vs 0.3.1.
@@ -224,7 +227,10 @@ export function isAgentOutdated(
 
   const cur = parseSemVer(curRaw)
   const rec = parseSemVer(recRaw)
-  if (cur.valid && rec.valid) return compareSemVer(cur, rec) < 0
+  if (cur.valid && rec.valid) {
+    if (!rec.pre && stableTagDescendant.test(curRaw)) cur.pre = ''
+    return compareSemVer(cur, rec) < 0
+  }
   if (rec.valid && !cur.valid) return true
   return normalizeVersion(curRaw) !== normalizeVersion(recRaw)
 }
