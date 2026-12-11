@@ -128,12 +128,28 @@ curl -fsSL https://raw.githubusercontent.com/LadderAirport/LadderAirport/main/sc
   | sudo env LADDER_ACTION=uninstall LADDER_PURGE=1 bash
 ```
 
-备份（升级/迁移/purge 前）：
+### 备份与恢复
+
+升级、迁移或全清卸载前，先备份配置、SQLite、凭据密钥与在线 PKI。下例适用于默认 systemd 安装路径，备份期间会短暂停止正在运行的 Panel，确保数据库和密钥文件来自同一时点。
 
 ```bash
-sudo cp -a /var/lib/ladder-panel/panel.db /root/panel.db.bak
-sudo cp -a /etc/ladder-panel/panel.env /root/panel.env.bak
+sudo bash -eu <<'SH'
+umask 077
+backup=$(mktemp -d /root/ladder-panel-backup.XXXXXX)
+if systemctl is-active --quiet ladder-panel; then
+  systemctl stop ladder-panel
+  trap 'systemctl start ladder-panel' EXIT
+fi
+tar -C / --exclude='var/lib/ladder-panel/pki/offline/root-ca.key' \
+  -czf "$backup/panel.tar.gz" etc/ladder-panel var/lib/ladder-panel
+tar -tzf "$backup/panel.tar.gz" >/dev/null
+echo "备份文件：$backup/panel.tar.gz"
+SH
 ```
+
+- 归档包含 `panel.env`、`panel.db`、`secrets/credentials.key`、在线 `pki/` 及存在时的 `session.secret`。单独保管离线根私钥。请将归档加密后再复制到备份介质。
+- 使用自定义数据库、PKI 或凭据密钥路径时，请调整归档范围和根私钥的排除路径。若从外部注入 `LADDER_CREDENTIALS_KEY`，请另行备份该值，否则恢复后无法解密原有 DNS、ACME 和 FRPS 凭据。
+- 恢复到新主机时，先安装匹配版本并停止服务，将归档还原到原路径，确认 Panel 服务用户可访问这些文件并匹配原文件权限。启动服务后，检查能否登录、查看原有节点和凭据，确认节点能重新连接。
 
 ## 防火墙 / 反代
 
@@ -190,6 +206,6 @@ server {
 ## 安全建议
 
 - 登录后立刻在「设置」修改初始管理员密码
-- 备份 panel.env（含 `LADDER_SESSION_SECRET`，丢失会导致所有会话失效）与 `/var/lib/ladder-panel/panel.db`
+- 按[备份与恢复](#备份与恢复)保留面板配置、数据库和匹配的密钥
 - 公网务必经反代 HTTPS；不要把 `:8080` 直接暴露在 `0.0.0.0`
 - Panel 需要能访问各 Agent 的 gRPC 端口（默认 50051）
