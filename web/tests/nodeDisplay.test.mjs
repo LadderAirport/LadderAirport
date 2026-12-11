@@ -57,6 +57,15 @@ test('agent upgrade detection does not downgrade newer versions', () => {
   assert.equal(isAgentOutdated('', ''), false)
 })
 
+test('a git-describe build does not need its ancestor release', () => {
+  const current = coreVersion({ core_version: 'v0.15.12-3-g2ebfece' })
+  assert.equal(isAgentOutdated(current, 'v0.15.12'), false)
+  assert.equal(isAgentOutdated(`${current}-dirty`, 'v0.15.12'), false)
+  assert.equal(isAgentOutdated(current, 'v0.15.13'), true)
+  assert.equal(isAgentOutdated('v0.15.12-rc.1-3-g2ebfece', 'v0.15.12'), true)
+  assert.equal(isAgentOutdated('v0.15.12-3-gbad-tag', 'v0.15.12'), true)
+})
+
 test('status helpers expose stable Chinese labels', () => {
   assert.equal(statusLabel('unauthorized'), '鉴权失败')
   assert.equal(runtimeLabel('running'), '运行中')

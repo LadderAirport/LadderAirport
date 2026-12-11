@@ -62,6 +62,11 @@ func TestIsOutdated(t *testing.T) {
 		{"", "v0.3.1", true},
 		{"0.1.0-dev", "v0.3.1", true},
 		{"v0.3.1", "v0.3.1", false},
+		{"v0.15.12-3-g2ebfece", "v0.15.12", false},
+		{"v0.15.12-3-g2ebfece-dirty", "v0.15.12", false},
+		{"v0.15.12-3-g2ebfece", "v0.15.13", true},
+		{"v0.15.12-rc.1-3-g2ebfece", "v0.15.12", true},
+		{"v0.15.12-3-gbad-tag", "v0.15.12", true},
 		{"0.3.1", "v0.3.1", false},
 		{"v0.2.0", "v0.3.1", true},
 		{"v0.4.0", "v0.3.1", false}, // newer than recommended → not outdated

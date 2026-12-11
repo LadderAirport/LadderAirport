@@ -3,6 +3,7 @@
 package semver
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -193,12 +194,15 @@ func atoiOK(s string) (int, bool) {
 	return n, true
 }
 
+// git describe --tags --always [--dirty] for a commit ahead of a stable tag.
+var stableTagDescendant = regexp.MustCompile(`^[vV]?[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-g[0-9a-f]{4,64}(-dirty)?$`)
+
 // IsOutdated reports whether current should be upgraded toward recommended.
 //
 // Rules:
 //   - empty recommended → false (nothing to target)
 //   - empty / unknown / bare "dev" current → true
-//   - both parseable → current < recommended
+//   - both parseable → current < recommended; a git-describe build already contains its stable tag
 //   - current unparseable but recommended parseable → true
 //   - current parseable but recommended unparseable → false (no trusted target)
 //   - neither parseable → fall back to normalized string inequality
@@ -220,6 +224,9 @@ func IsOutdated(current, recommended string) bool {
 	rec := Parse(recRaw)
 
 	if cur.Valid && rec.Valid {
+		if rec.Pre == "" && stableTagDescendant.MatchString(curRaw) {
+			cur.Pre = ""
+		}
 		return Compare(cur, rec) < 0
 	}
 	if rec.Valid && !cur.Valid {
