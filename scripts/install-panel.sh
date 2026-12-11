@@ -420,7 +420,7 @@ do_install() {
   echo "运维: systemctl status|restart ladder-panel ; journalctl -u ladder-panel -f"
   echo "升级: curl -fsSL .../install-panel.sh | sudo env LADDER_ACTION=upgrade [LADDER_VERSION=vX.Y.Z] bash"
   echo "卸载: curl -fsSL .../install-panel.sh | sudo env LADDER_ACTION=uninstall bash"
-  echo "备份: 复制 ${ACTIVE_DB}、${ENV_FILE} 与 ${DATA_DIR}/pki（根私钥应另存离线）"
+  echo "备份: 停止 Panel 后同时保留 ${ACTIVE_DB}、${ENV_FILE}、凭据密钥和在线 PKI，详见 deploy/README-panel.md「备份与恢复」"
 }
 
 # ---------- upgrade ----------
@@ -535,7 +535,7 @@ do_uninstall() {
       [[ -d "${CONF_DIR}" ]] && echo "  conf: ${CONF_DIR}"
       [[ -d "${DATA_DIR}" ]] && echo "  data: ${DATA_DIR}"
       [[ -n "${ACTIVE_DB}" && -f "${ACTIVE_DB}" ]] && echo "  db:   ${ACTIVE_DB}"
-      echo "  备份建议: sudo cp -a ${ACTIVE_DB:-${DATA_DIR}/panel.db} /root/panel.db.bak"
+      echo "  备份建议: 同时保留配置目录、数据库、凭据密钥和在线 PKI，详见 deploy/README-panel.md「备份与恢复」"
       ;;
   esac
 
