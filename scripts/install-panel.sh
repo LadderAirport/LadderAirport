@@ -426,6 +426,9 @@ do_install() {
 # ---------- upgrade ----------
 do_upgrade() {
   require_installed
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    die "缺少 ${ENV_FILE}。无法安全升级（无 session secret）。请改用 install 或手动恢复 env。"
+  fi
   echo "==> 升级 ladder-panel（保留 ${ENV_FILE} 与 SQLite）"
 
   ensure_user_and_dirs
@@ -433,10 +436,6 @@ do_upgrade() {
   local src
   src="$(resolve_binary)"
   install_binary "${src}"
-
-  if [[ ! -f "${ENV_FILE}" ]]; then
-    die "缺少 ${ENV_FILE}。无法安全升级（无 session secret）。请改用 install 或手动恢复 env。"
-  fi
 
   # Backfill missing keys only — never overwrite secret
   ensure_env_key "LADDER_LISTEN" "${LISTEN}"
