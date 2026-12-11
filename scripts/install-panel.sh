@@ -140,8 +140,7 @@ detect_arch() {
 }
 
 # --- download from GitHub Release ---
-# Progress/status MUST go to stderr; only the binary path is printed on stdout
-# (callers capture via SRC="$(resolve_binary)").
+# Resolve in the main shell so its EXIT trap owns the download directory.
 download_release_binary() {
   need_cmd curl
   local arch asset tag url
@@ -201,15 +200,13 @@ download_release_binary() {
       echo "WARNING: 下载文件可能不是 Linux ELF 可执行文件" >&2
     fi
   fi
-  # stdout: path only
-  printf '%s\n' "${dest}"
+  BIN_SRC="${dest}"
 }
 
 resolve_binary() {
   if [[ -n "${BIN_SRC}" ]]; then
     [[ -f "${BIN_SRC}" ]] || die "文件不存在: ${BIN_SRC}"
     echo "==> 使用本地文件: ${BIN_SRC}" >&2
-    printf '%s\n' "${BIN_SRC}"
     return
   fi
 
@@ -217,12 +214,12 @@ resolve_binary() {
     # Prefer already-built binary names used by Makefile / install path
     if [[ -n "${ROOT}" && -x "${ROOT}/bin/panel" ]]; then
       echo "==> 使用仓库 bin/panel" >&2
-      printf '%s\n' "${ROOT}/bin/panel"
+      BIN_SRC="${ROOT}/bin/panel"
       return
     fi
     if [[ -n "${ROOT}" && -x "${ROOT}/bin/ladder-panel" ]]; then
       echo "==> 使用仓库 bin/ladder-panel" >&2
-      printf '%s\n' "${ROOT}/bin/ladder-panel"
+      BIN_SRC="${ROOT}/bin/ladder-panel"
       return
     fi
     [[ -n "${ROOT}" ]] || die "LADDER_FROM=local 需要在仓库内执行脚本"
@@ -230,7 +227,7 @@ resolve_binary() {
     need_cmd go
     # Offline-friendly: skip npm web rebuild; dist is committed for go:embed
     (cd "${ROOT}/panel" && go build -trimpath -ldflags="-s -w" -o ../bin/panel ./cmd/panel) >&2
-    printf '%s\n' "${ROOT}/bin/panel"
+    BIN_SRC="${ROOT}/bin/panel"
     return
   fi
 
@@ -343,9 +340,8 @@ http_hint_from_listen() {
 do_install() {
   ensure_user_and_dirs
 
-  local src
-  src="$(resolve_binary)"
-  install_binary "${src}"
+  resolve_binary
+  install_binary "${BIN_SRC}"
 
   echo "==> 配置 ${ENV_FILE}"
   if [[ -f "${ENV_FILE}" ]]; then
@@ -430,9 +426,8 @@ do_upgrade() {
 
   ensure_user_and_dirs
 
-  local src
-  src="$(resolve_binary)"
-  install_binary "${src}"
+  resolve_binary
+  install_binary "${BIN_SRC}"
 
   if [[ ! -f "${ENV_FILE}" ]]; then
     die "缺少 ${ENV_FILE}。无法安全升级（无 session secret）。请改用 install 或手动恢复 env。"
