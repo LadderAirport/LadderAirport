@@ -167,16 +167,26 @@ panel.example.com {
 
 `idle` 是 Caddy 对浏览器 / Agent 的 HTTPS 空闲超时，需大于 Agent 上报间隔（默认 15s）和配置探测间隔（默认 60s）。后面的 `keepalive` 只作用于 Caddy → `127.0.0.1:8080` 这一段明文，与 TLS 握手无关。
 
-Nginx 示例：
+Nginx 示例。将 `map` 放在 `http` 上下文（可与 `server` 放在同一个站点配置文件）。uplink Agent 通过 `/api/v1/agent/uplink` 建立 WebSocket，代理需将升级请求转发给 Panel。请将证书和私钥路径替换为站点实际路径。
 
 ```nginx
+map $http_upgrade $ladder_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 443 ssl http2;
     server_name panel.example.com;
-    # ssl_certificate / ssl_certificate_key ...
+    ssl_certificate /path/fullchain.pem;
+    ssl_certificate_key /path/privkey.pem;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $ladder_connection_upgrade;
+        proxy_read_timeout 1h;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -184,6 +194,8 @@ server {
     }
 }
 ```
+
+执行 `sudo nginx -t` 检查配置后再重载 Nginx。连接 uplink 节点时，Nginx 访问日志中该路径的握手状态码应为 `101`（长连接关闭后才写入日志）。普通 HTTP 请求沿用原路径。
 
 设置好反代后，在 Panel「设置」里把 **Public Base URL** 写成 `https://panel.example.com`。
 
