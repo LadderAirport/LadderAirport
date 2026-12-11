@@ -1154,7 +1154,14 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 		updateLuci = 1
 	}
 
-	res, err := s.db.Exec(`
+	// The history sample reads the snapshot below. Keep it in the same
+	// transaction so another report cannot replace the values being sampled.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("开始节点上报事务失败：%w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`
 		UPDATE nodes SET
 			status = CASE WHEN ? != '' THEN ? ELSE status END,
 			last_seen_unix = ?,
@@ -1224,7 +1231,7 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 	rows, _ := res.RowsAffected()
 	if rows == 0 {
 		var exists int
-		if err := s.db.QueryRow(`SELECT COUNT(1) FROM nodes WHERE id = ?`, nodeID).Scan(&exists); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(1) FROM nodes WHERE id = ?`, nodeID).Scan(&exists); err != nil {
 			return false, fmt.Errorf("检查节点失败：%w", err)
 		}
 		if exists == 0 {
@@ -1233,14 +1240,19 @@ func (s *Store) ApplyNodeReport(nodeID string, report NodeReport) (bool, error) 
 		return false, nil
 	}
 	if report.HasMetrics || report.SysMetrics != nil {
-		_ = s.recordMetricsHistoryIfDue(nodeID, collected)
+		if err := recordMetricsHistoryIfDue(tx, nodeID, collected); err != nil {
+			return false, fmt.Errorf("写入节点历史指标失败：%w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("提交节点上报失败：%w", err)
 	}
 	return true, nil
 }
 
-func (s *Store) recordMetricsHistoryIfDue(nodeID string, collected int64) error {
+func recordMetricsHistoryIfDue(tx *sql.Tx, nodeID string, collected int64) error {
 	var latest int64
-	err := s.db.QueryRow(
+	err := tx.QueryRow(
 		`SELECT COALESCE(MAX(collected_at_unix), 0) FROM node_metrics_history WHERE node_id = ?`,
 		nodeID,
 	).Scan(&latest)
@@ -1250,7 +1262,7 @@ func (s *Store) recordMetricsHistoryIfDue(nodeID string, collected int64) error 
 	if latest > 0 && collected-latest < MetricsHistorySampleInterval {
 		return nil
 	}
-	_, err = s.db.Exec(`
+	_, err = tx.Exec(`
 		INSERT OR REPLACE INTO node_metrics_history (
 			node_id, collected_at_unix,
 			connections, uplink_bytes, downlink_bytes, proc_cpu_percent, proc_memory_rss_bytes,

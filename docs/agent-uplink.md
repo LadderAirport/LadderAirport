@@ -73,7 +73,7 @@ uplink 模式反过来由 Agent 主动出站访问 Panel：HTTP 上报，再用 
 Panel 侧处理要点：
 
 - **单调时间戳防乱序**：仅当 `collected_at_unix >= max(report_last_seen_unix, uplink_last_seen_unix)` 才写入，旧样本直接丢弃（响应 `applied=false`）。允许最多 300 秒时钟偏移，超前太多的时间戳拒绝。
-- **部分更新与时序留存**：用 SQL `CASE WHEN` 只更新本次真正带上来的列，不覆盖运维字段；同时按每节点 60 秒节流写入 `node_metrics_history` 表，保留最近 7 天（由 `PruneExpiredData` 每小时自动清理），通过 `GET /api/v1/nodes/{id}/metrics/history?range=1h|6h|24h|7d` 供前端展示历史趋势。
+- **部分更新与时序留存**：用 SQL `CASE WHEN` 只更新本次真正带上来的列，不覆盖运维字段；同时按每节点 60 秒节流写入 `node_metrics_history` 表，保留最近 7 天（由 `PruneExpiredData` 每小时自动清理），通过 `GET /api/v1/nodes/{id}/metrics/history?range=1h|6h|24h|7d` 供前端展示历史趋势。需要留样时，Panel 在同一事务中保存当前状态和历史样本。如果样本写入失败，当前状态也会回滚，Agent 可以重新上报。
 - **本地判活与 SSE 推送**：Panel 后台 `RunNodeLivenessLoop` 每 15 秒纯本地检查数据库，对超过 45 秒未上报的节点标记 `unreachable`（不发起 gRPC 轮询，且不误杀从未主动上报的旧版 push 节点）。节点上报、判活变更与 CRUD 事件通过 `GET /api/v1/fleet/events`（SSE）实时推送到前端。
 - **版本拆分**：`agent_version` 与 `core_version` 都是上游 Ladder 核心版本（`git describe --tags --always`：精确标签为 `vX.Y.Z`，超前提交为 `vX.Y.Z-N-gSHA`）。过期判断只比较核心版本和主仓 Release 标签。`client_type` 为 `linux`、`android` 或 `openwrt`；缺省不猜测平台。`client_version` 是外壳版本（Android `versionName`、OpenWrt `PKG_VERSION-rN`）。`luci_version` 仅 OpenWrt 在装了 LuCI 时上报，空值省略。`android` 与 `openwrt` 不接受 Linux 发布包远程升级。旧 Panel 忽略多出来的 JSON 键；新 Panel 在 `core_version` 为空时用 `agent_version` 充当核心版本。gRPC `PingResponse` 用新字段号携带同名信息：`core_version = 5`、`core_commit = 6`、`client_type = 7`、`client_version = 8`、`luci_version = 9`。
 - **数值校验**：进程与系统 CPU 百分比限定 0–100，连接数 / 流量 / 内存等不得为负，非法值拒绝，防脏数据。
