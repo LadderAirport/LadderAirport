@@ -79,8 +79,8 @@ export function StatusBadge({ value, label, showDot = true, className }: StatusB
   }[variant || 'secondary']
 
   return (
-    <Badge variant={variant} className={`gap-1.5 ${className || ''}`}>
-      {showDot && <span className={`h-1.5 w-1.5 rounded-full ${dotColorClass}`} />}
+    <Badge variant={variant} className={`gap-1.5 whitespace-nowrap shrink-0 ${className || ''}`}>
+      {showDot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotColorClass}`} />}
       <span>{defaultLabel}</span>
     </Badge>
   )

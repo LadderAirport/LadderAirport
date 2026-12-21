@@ -20,9 +20,16 @@ const (
 
 // FetchURL downloads a subscription body with SSRF protections.
 func FetchURL(ctx context.Context, rawURL string, headers map[string]string) ([]byte, error) {
+	body, _, err := FetchURLWithMeta(ctx, rawURL, headers)
+	return body, err
+}
+
+// FetchURLWithMeta downloads a subscription body and extracts optional
+// provider metadata from HTTP response headers.
+func FetchURLWithMeta(ctx context.Context, rawURL string, headers map[string]string) ([]byte, ExternalSourceMeta, error) {
 	u, err := parsePublicHTTPURL(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, ExternalSourceMeta{}, err
 	}
 	client := &http.Client{
 		Timeout:       FetchTimeout,
@@ -69,7 +76,7 @@ func FetchURL(ctx context.Context, rawURL string, headers map[string]string) ([]
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, ExternalSourceMeta{}, err
 	}
 	req.Header.Set("User-Agent", defaultUA)
 	req.Header.Set("Accept", "*/*")
@@ -83,21 +90,21 @@ func FetchURL(ctx context.Context, rawURL string, headers map[string]string) ([]
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("获取外部内容失败：%w", err)
+		return nil, ExternalSourceMeta{}, fmt.Errorf("获取外部内容失败：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("获取外部内容失败：HTTP %s", resp.Status)
+		return nil, ExternalSourceMeta{}, fmt.Errorf("获取外部内容失败：HTTP %s", resp.Status)
 	}
 	limited := io.LimitReader(resp.Body, MaxBodyBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, fmt.Errorf("读取外部内容失败：%w", err)
+		return nil, ExternalSourceMeta{}, fmt.Errorf("读取外部内容失败：%w", err)
 	}
 	if len(body) > MaxBodyBytes {
-		return nil, fmt.Errorf("外部内容超过 %d 字节限制", MaxBodyBytes)
+		return nil, ExternalSourceMeta{}, fmt.Errorf("外部内容超过 %d 字节限制", MaxBodyBytes)
 	}
-	return body, nil
+	return body, ParseResponseMeta(resp.Header), nil
 }
 
 // redirectChecker validates redirect targets and strips custom headers (they

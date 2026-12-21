@@ -26,6 +26,12 @@ type SourceStore interface {
 	SaveExternalSourceCache(id, body, contentType string, proxyCount int, fetchUnix, successUnix int64, lastErr string) error
 }
 
+// SourceMetaStore is an optional extension implemented by *store.Store to
+// persist auto-discovered website, expiry, and traffic quota metadata.
+type SourceMetaStore interface {
+	SaveExternalSourceMeta(id, websiteURL string, expireAtUnix, trafficTotalBytes, trafficUsedBytes int64) error
+}
+
 // Aggregator fetches, caches, and parses external subscription sources.
 type Aggregator struct {
 	Store SourceStore
@@ -165,7 +171,7 @@ func (a *Aggregator) doRefresh(ctx context.Context, id string) error {
 		return err
 	}
 	now := time.Now().Unix()
-	body, err := FetchURL(ctx, src.URL, src.Headers)
+	body, meta, err := FetchURLWithMeta(ctx, src.URL, src.Headers)
 	if err != nil {
 		// Keep previous good body; record error.
 		_ = a.Store.SaveExternalSourceCache(id, src.CachedBody, src.ContentType, src.CachedProxyCount, now, src.LastSuccessUnix, err.Error())
@@ -181,7 +187,16 @@ func (a *Aggregator) doRefresh(ctx context.Context, id string) error {
 		_ = a.Store.SaveExternalSourceCache(id, src.CachedBody, src.ContentType, src.CachedProxyCount, now, src.LastSuccessUnix, err.Error())
 		return err
 	}
-	return a.Store.SaveExternalSourceCache(id, string(body), kind, len(eps), now, now, "")
+	if err := a.Store.SaveExternalSourceCache(id, string(body), kind, len(eps), now, now, ""); err != nil {
+		return err
+	}
+	meta = EnrichMetaFromEndpoints(meta, eps)
+	if ms, ok := a.Store.(SourceMetaStore); ok {
+		if meta.WebsiteURL != "" || meta.ExpireAtUnix > 0 || meta.TrafficTotalBytes > 0 || meta.TrafficUsedBytes > 0 {
+			_ = ms.SaveExternalSourceMeta(id, meta.WebsiteURL, meta.ExpireAtUnix, meta.TrafficTotalBytes, meta.TrafficUsedBytes)
+		}
+	}
+	return nil
 }
 
 // RunBackground periodically refreshes due sources until ctx is done.

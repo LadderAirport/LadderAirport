@@ -1,12 +1,30 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/ladderairport/panel/internal/store"
 	"github.com/ladderairport/panel/internal/subscription"
 )
+
+func validateWebsiteURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("官网地址格式不正确，需要包含 http:// 或 https://")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("官网地址仅支持 http:// 或 https://")
+	}
+	return u.String(), nil
+}
 
 func (s *Server) handleListExternalSources(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.ListExternalSources()
@@ -20,9 +38,15 @@ func (s *Server) handleListExternalSources(w http.ResponseWriter, r *http.Reques
 type createExternalSourceBody struct {
 	Name               string            `json:"name"`
 	URL                string            `json:"url"`
+	WebsiteURL         string            `json:"website_url"`
 	Headers            map[string]string `json:"headers"`
 	Enabled            *bool             `json:"enabled"`
 	RefreshIntervalSec *int              `json:"refresh_interval_sec"`
+	ExpireAtUnix       *int64            `json:"expire_at_unix"`
+	ExpireManual       *bool             `json:"expire_manual"`
+	TrafficTotalBytes  *int64            `json:"traffic_total_bytes"`
+	TrafficUsedBytes   *int64            `json:"traffic_used_bytes"`
+	TrafficManual      *bool             `json:"traffic_manual"`
 }
 
 func (s *Server) handleCreateExternalSource(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +65,11 @@ func (s *Server) handleCreateExternalSource(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "必须提供 URL")
 		return
 	}
+	websiteURL, err := validateWebsiteURL(body.WebsiteURL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
@@ -53,12 +82,60 @@ func (s *Server) handleCreateExternalSource(w http.ResponseWriter, r *http.Reque
 		}
 		interval = *body.RefreshIntervalSec
 	}
+	var expireAt int64
+	var expireManual bool
+	if body.ExpireAtUnix != nil {
+		if *body.ExpireAtUnix < 0 {
+			writeError(w, http.StatusBadRequest, "过期时间不能为负数")
+			return
+		}
+		expireAt = *body.ExpireAtUnix
+		expireManual = expireAt > 0
+	}
+	if body.ExpireManual != nil {
+		expireManual = *body.ExpireManual
+		if !expireManual {
+			expireAt = 0
+		}
+	}
+	var trafficTotal, trafficUsed int64
+	var trafficManual bool
+	if body.TrafficTotalBytes != nil {
+		if *body.TrafficTotalBytes < 0 {
+			writeError(w, http.StatusBadRequest, "套餐总流量不能为负数")
+			return
+		}
+		trafficTotal = *body.TrafficTotalBytes
+	}
+	if body.TrafficUsedBytes != nil {
+		if *body.TrafficUsedBytes < 0 {
+			writeError(w, http.StatusBadRequest, "已用流量不能为负数")
+			return
+		}
+		trafficUsed = *body.TrafficUsedBytes
+	}
+	if trafficTotal > 0 || trafficUsed > 0 {
+		trafficManual = true
+	}
+	if body.TrafficManual != nil {
+		trafficManual = *body.TrafficManual
+		if !trafficManual {
+			trafficTotal = 0
+			trafficUsed = 0
+		}
+	}
 	src := &store.ExternalSource{
 		Name:               name,
 		URL:                rawURL,
+		WebsiteURL:         websiteURL,
 		Headers:            body.Headers,
 		Enabled:            enabled,
 		RefreshIntervalSec: interval,
+		ExpireAtUnix:       expireAt,
+		ExpireManual:       expireManual,
+		TrafficTotalBytes:  trafficTotal,
+		TrafficUsedBytes:   trafficUsed,
+		TrafficManual:      trafficManual,
 	}
 	if src.Headers == nil {
 		src.Headers = map[string]string{}
@@ -92,9 +169,15 @@ func (s *Server) handleUpdateExternalSource(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Name               *string           `json:"name"`
 		URL                *string           `json:"url"`
+		WebsiteURL         *string           `json:"website_url"`
 		Headers            map[string]string `json:"headers"`
 		Enabled            *bool             `json:"enabled"`
 		RefreshIntervalSec *int              `json:"refresh_interval_sec"`
+		ExpireAtUnix       *int64            `json:"expire_at_unix"`
+		ExpireManual       *bool             `json:"expire_manual"`
+		TrafficTotalBytes  *int64            `json:"traffic_total_bytes"`
+		TrafficUsedBytes   *int64            `json:"traffic_used_bytes"`
+		TrafficManual      *bool             `json:"traffic_manual"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeDecodeError(w, err)
@@ -105,6 +188,14 @@ func (s *Server) handleUpdateExternalSource(w http.ResponseWriter, r *http.Reque
 	}
 	if body.URL != nil && strings.TrimSpace(*body.URL) != "" {
 		existing.URL = strings.TrimSpace(*body.URL)
+	}
+	if body.WebsiteURL != nil {
+		websiteURL, err := validateWebsiteURL(*body.WebsiteURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		existing.WebsiteURL = websiteURL
 	}
 	if body.Headers != nil {
 		existing.Headers = body.Headers
@@ -118,6 +209,45 @@ func (s *Server) handleUpdateExternalSource(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		existing.RefreshIntervalSec = *body.RefreshIntervalSec
+	}
+	if body.ExpireAtUnix != nil {
+		if *body.ExpireAtUnix < 0 {
+			writeError(w, http.StatusBadRequest, "过期时间不能为负数")
+			return
+		}
+		existing.ExpireAtUnix = *body.ExpireAtUnix
+		if body.ExpireManual == nil {
+			existing.ExpireManual = *body.ExpireAtUnix > 0
+		}
+	}
+	if body.ExpireManual != nil {
+		existing.ExpireManual = *body.ExpireManual
+		if !existing.ExpireManual && body.ExpireAtUnix == nil {
+			existing.ExpireAtUnix = 0
+		}
+	}
+	if body.TrafficTotalBytes != nil {
+		if *body.TrafficTotalBytes < 0 {
+			writeError(w, http.StatusBadRequest, "套餐总流量不能为负数")
+			return
+		}
+		existing.TrafficTotalBytes = *body.TrafficTotalBytes
+	}
+	if body.TrafficUsedBytes != nil {
+		if *body.TrafficUsedBytes < 0 {
+			writeError(w, http.StatusBadRequest, "已用流量不能为负数")
+			return
+		}
+		existing.TrafficUsedBytes = *body.TrafficUsedBytes
+	}
+	if body.TrafficManual != nil {
+		existing.TrafficManual = *body.TrafficManual
+		if !existing.TrafficManual && body.TrafficTotalBytes == nil && body.TrafficUsedBytes == nil {
+			existing.TrafficTotalBytes = 0
+			existing.TrafficUsedBytes = 0
+		}
+	} else if body.TrafficTotalBytes != nil || body.TrafficUsedBytes != nil {
+		existing.TrafficManual = existing.TrafficTotalBytes > 0 || existing.TrafficUsedBytes > 0
 	}
 	if err := s.Store.UpdateExternalSource(existing); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

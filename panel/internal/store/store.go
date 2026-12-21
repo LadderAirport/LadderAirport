@@ -694,6 +694,12 @@ func (s *Store) migrate() error {
 		`ALTER TABLE node_frps_configs ADD COLUMN vhost_https_port INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE node_frps_configs ADD COLUMN tcpmux_httpconnect_port INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE node_frps_configs ADD COLUMN subdomain_host TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE external_sources ADD COLUMN website_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE external_sources ADD COLUMN expire_at_unix INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE external_sources ADD COLUMN expire_manual INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE external_sources ADD COLUMN traffic_total_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE external_sources ADD COLUMN traffic_used_bytes INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE external_sources ADD COLUMN traffic_manual INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alters {
 		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on existing DBs
@@ -2773,11 +2779,13 @@ func (s *Store) CreateExternalSource(src *ExternalSource) error {
 	}
 	_, err = s.db.Exec(`
 		INSERT INTO external_sources (
-			id, name, url, headers_json, enabled, refresh_interval_sec,
+			id, name, url, website_url, headers_json, enabled, refresh_interval_sec,
+			expire_at_unix, expire_manual, traffic_total_bytes, traffic_used_bytes, traffic_manual,
 			last_fetch_unix, last_success_unix, last_error, content_type,
 			cached_body, cached_proxy_count, created_at_unix, updated_at_unix
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		src.ID, src.Name, src.URL, headersJSON, boolToInt(src.Enabled), src.RefreshIntervalSec,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		src.ID, src.Name, src.URL, src.WebsiteURL, headersJSON, boolToInt(src.Enabled), src.RefreshIntervalSec,
+		src.ExpireAtUnix, boolToInt(src.ExpireManual), src.TrafficTotalBytes, src.TrafficUsedBytes, boolToInt(src.TrafficManual),
 		src.LastFetchUnix, src.LastSuccessUnix, src.LastError, src.ContentType,
 		src.CachedBody, src.CachedProxyCount, src.CreatedAtUnix, src.UpdatedAtUnix,
 	)
@@ -2822,11 +2830,13 @@ func (s *Store) UpdateExternalSource(src *ExternalSource) error {
 	}
 	res, err := s.db.Exec(`
 		UPDATE external_sources SET
-			name=?, url=?, headers_json=?, enabled=?, refresh_interval_sec=?,
+			name=?, url=?, website_url=?, headers_json=?, enabled=?, refresh_interval_sec=?,
+			expire_at_unix=?, expire_manual=?, traffic_total_bytes=?, traffic_used_bytes=?, traffic_manual=?,
 			last_fetch_unix=?, last_success_unix=?, last_error=?, content_type=?,
 			cached_body=?, cached_proxy_count=?, updated_at_unix=?
 		WHERE id=?`,
-		src.Name, src.URL, headersJSON, boolToInt(src.Enabled), src.RefreshIntervalSec,
+		src.Name, src.URL, src.WebsiteURL, headersJSON, boolToInt(src.Enabled), src.RefreshIntervalSec,
+		src.ExpireAtUnix, boolToInt(src.ExpireManual), src.TrafficTotalBytes, src.TrafficUsedBytes, boolToInt(src.TrafficManual),
 		src.LastFetchUnix, src.LastSuccessUnix, src.LastError, src.ContentType,
 		src.CachedBody, src.CachedProxyCount, src.UpdatedAtUnix, src.ID,
 	)
@@ -2855,7 +2865,8 @@ func (s *Store) DeleteExternalSource(id string) error {
 
 func (s *Store) GetExternalSource(id string) (*ExternalSource, error) {
 	row := s.db.QueryRow(`
-		SELECT id, name, url, headers_json, enabled, refresh_interval_sec,
+		SELECT id, name, url, website_url, headers_json, enabled, refresh_interval_sec,
+			expire_at_unix, expire_manual, traffic_total_bytes, traffic_used_bytes, traffic_manual,
 			last_fetch_unix, last_success_unix, last_error, content_type,
 			cached_body, cached_proxy_count, created_at_unix, updated_at_unix
 		FROM external_sources WHERE id = ?`, id)
@@ -2865,7 +2876,8 @@ func (s *Store) GetExternalSource(id string) (*ExternalSource, error) {
 // ListExternalSources returns sources without cached body (lighter list payloads).
 func (s *Store) ListExternalSources() ([]ExternalSource, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, url, headers_json, enabled, refresh_interval_sec,
+		SELECT id, name, url, website_url, headers_json, enabled, refresh_interval_sec,
+			expire_at_unix, expire_manual, traffic_total_bytes, traffic_used_bytes, traffic_manual,
 			last_fetch_unix, last_success_unix, last_error, content_type,
 			'' AS cached_body, cached_proxy_count, created_at_unix, updated_at_unix
 		FROM external_sources ORDER BY created_at_unix ASC`)
@@ -2901,6 +2913,36 @@ func (s *Store) SaveExternalSourceCache(id, body, contentType string, proxyCount
 	)
 	if err != nil {
 		return fmt.Errorf("保存外部源缓存失败：%w", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("外部源不存在：%s", id)
+	}
+	return nil
+}
+
+// SaveExternalSourceMeta persists auto-discovered metadata (website/expiry/traffic)
+// without touching fields the operator pinned manually.
+func (s *Store) SaveExternalSourceMeta(id, websiteURL string, expireAtUnix, trafficTotalBytes, trafficUsedBytes int64) error {
+	if id == "" {
+		return fmt.Errorf("必须提供外部源 ID")
+	}
+	res, err := s.db.Exec(`
+		UPDATE external_sources SET
+			website_url = CASE WHEN website_url = '' AND ? != '' THEN ? ELSE website_url END,
+			expire_at_unix = CASE WHEN expire_manual = 0 AND ? > 0 THEN ? ELSE expire_at_unix END,
+			traffic_total_bytes = CASE WHEN traffic_manual = 0 AND (? > 0 OR ? > 0) THEN ? ELSE traffic_total_bytes END,
+			traffic_used_bytes = CASE WHEN traffic_manual = 0 AND (? > 0 OR ? > 0) THEN ? ELSE traffic_used_bytes END,
+			updated_at_unix = ?
+		WHERE id = ?`,
+		websiteURL, websiteURL,
+		expireAtUnix, expireAtUnix,
+		trafficTotalBytes, trafficUsedBytes, trafficTotalBytes,
+		trafficTotalBytes, trafficUsedBytes, trafficUsedBytes,
+		nowUnix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("保存外部源元数据失败：%w", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
@@ -2973,7 +3015,8 @@ func (s *Store) ListExternalSourceIDsForSubscription(subID string) ([]string, er
 // ListExternalSourcesForSubscription returns attached sources (with cache body) in join order.
 func (s *Store) ListExternalSourcesForSubscription(subID string) ([]ExternalSource, error) {
 	rows, err := s.db.Query(`
-		SELECT e.id, e.name, e.url, e.headers_json, e.enabled, e.refresh_interval_sec,
+		SELECT e.id, e.name, e.url, e.website_url, e.headers_json, e.enabled, e.refresh_interval_sec,
+			e.expire_at_unix, e.expire_manual, e.traffic_total_bytes, e.traffic_used_bytes, e.traffic_manual,
 			e.last_fetch_unix, e.last_success_unix, e.last_error, e.content_type,
 			e.cached_body, e.cached_proxy_count, e.created_at_unix, e.updated_at_unix
 		FROM subscription_external_sources j
@@ -3003,9 +3046,10 @@ func scanExternalSource(row interface {
 }) (*ExternalSource, error) {
 	var src ExternalSource
 	var headersJSON string
-	var enabled int
+	var enabled, expireManual, trafficManual int
 	err := row.Scan(
-		&src.ID, &src.Name, &src.URL, &headersJSON, &enabled, &src.RefreshIntervalSec,
+		&src.ID, &src.Name, &src.URL, &src.WebsiteURL, &headersJSON, &enabled, &src.RefreshIntervalSec,
+		&src.ExpireAtUnix, &expireManual, &src.TrafficTotalBytes, &src.TrafficUsedBytes, &trafficManual,
 		&src.LastFetchUnix, &src.LastSuccessUnix, &src.LastError, &src.ContentType,
 		&src.CachedBody, &src.CachedProxyCount, &src.CreatedAtUnix, &src.UpdatedAtUnix,
 	)
@@ -3016,6 +3060,8 @@ func scanExternalSource(row interface {
 		return nil, err
 	}
 	src.Enabled = enabled != 0
+	src.ExpireManual = expireManual != 0
+	src.TrafficManual = trafficManual != 0
 	src.Headers = map[string]string{}
 	if err := unmarshalJSON(headersJSON, &src.Headers); err != nil {
 		return nil, fmt.Errorf("解析请求头失败：%w", err)

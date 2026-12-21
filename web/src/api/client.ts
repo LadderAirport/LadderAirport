@@ -650,9 +650,15 @@ export interface ExternalSource {
   id: string
   name: string
   url: string
+  website_url?: string
   headers?: Record<string, string>
   enabled: boolean
   refresh_interval_sec: number
+  expire_at_unix: number
+  expire_manual: boolean
+  traffic_total_bytes: number
+  traffic_used_bytes: number
+  traffic_manual: boolean
   last_fetch_unix: number
   last_success_unix: number
   last_error?: string
@@ -1503,9 +1509,15 @@ export function listExternalSources(): Promise<ExternalSource[]> {
 export function createExternalSource(body: {
   name: string
   url: string
+  website_url?: string
   headers?: Record<string, string>
   enabled?: boolean
   refresh_interval_sec?: number
+  expire_at_unix?: number
+  expire_manual?: boolean
+  traffic_total_bytes?: number
+  traffic_used_bytes?: number
+  traffic_manual?: boolean
 }): Promise<ExternalSource> {
   return request('POST', '/external-sources', body)
 }
@@ -1515,9 +1527,15 @@ export function updateExternalSource(
   body: {
     name?: string
     url?: string
+    website_url?: string
     headers?: Record<string, string>
     enabled?: boolean
     refresh_interval_sec?: number
+    expire_at_unix?: number
+    expire_manual?: boolean
+    traffic_total_bytes?: number
+    traffic_used_bytes?: number
+    traffic_manual?: boolean
   },
 ): Promise<ExternalSource> {
   return request('PUT', `/external-sources/${id}`, body)

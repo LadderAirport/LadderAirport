@@ -517,9 +517,15 @@ type ExternalSource struct {
 	ID                 string            `json:"id"`
 	Name               string            `json:"name"`
 	URL                string            `json:"url"`
+	WebsiteURL         string            `json:"website_url,omitempty"`
 	Headers            map[string]string `json:"headers,omitempty"`
 	Enabled            bool              `json:"enabled"`
 	RefreshIntervalSec int               `json:"refresh_interval_sec"` // 0 = manual only (no auto-refresh)
+	ExpireAtUnix       int64             `json:"expire_at_unix"`
+	ExpireManual       bool              `json:"expire_manual"`
+	TrafficTotalBytes  int64             `json:"traffic_total_bytes"`
+	TrafficUsedBytes   int64             `json:"traffic_used_bytes"`
+	TrafficManual      bool              `json:"traffic_manual"`
 	LastFetchUnix      int64             `json:"last_fetch_unix"`
 	LastSuccessUnix    int64             `json:"last_success_unix"`
 	LastError          string            `json:"last_error,omitempty"`
