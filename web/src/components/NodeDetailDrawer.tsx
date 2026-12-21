@@ -287,6 +287,10 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
         allow_ports: config.allow_ports || [],
         tls_force: config.tls_force ?? true,
         max_ports_per_client: config.max_ports_per_client || 0,
+        vhost_http_port: config.vhost_http_port || 0,
+        vhost_https_port: config.vhost_https_port || 0,
+        tcpmux_httpconnect_port: config.tcpmux_httpconnect_port || 0,
+        subdomain_host: config.subdomain_host || '',
         managed_domain_id: config.managed_domain_id || '',
       })
       if (config.runtime_state === 'running') {
@@ -645,6 +649,10 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
         frpsDraft.proxy_bind_addr !== (frps.proxy_bind_addr || '0.0.0.0') ||
         frpsDraft.tls_force !== (frps.tls_force ?? true) ||
         frpsDraft.max_ports_per_client !== (frps.max_ports_per_client || 0) ||
+        (frpsDraft.vhost_http_port || 0) !== (frps.vhost_http_port || 0) ||
+        (frpsDraft.vhost_https_port || 0) !== (frps.vhost_https_port || 0) ||
+        (frpsDraft.tcpmux_httpconnect_port || 0) !== (frps.tcpmux_httpconnect_port || 0) ||
+        (frpsDraft.subdomain_host || '') !== (frps.subdomain_host || '') ||
         (frpsDraft.managed_domain_id || '') !== (frps.managed_domain_id || '') ||
         JSON.stringify(frpsDraft.allow_ports) !== JSON.stringify(frps.allow_ports || [])),
   )
@@ -665,6 +673,10 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
           allow_ports: updated.allow_ports || [],
           tls_force: updated.tls_force ?? true,
           max_ports_per_client: updated.max_ports_per_client || 0,
+          vhost_http_port: updated.vhost_http_port || 0,
+          vhost_https_port: updated.vhost_https_port || 0,
+          tcpmux_httpconnect_port: updated.tcpmux_httpconnect_port || 0,
+          subdomain_host: updated.subdomain_host || '',
           managed_domain_id: updated.managed_domain_id || '',
         })
       }

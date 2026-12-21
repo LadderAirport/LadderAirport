@@ -389,6 +389,59 @@ export function NodeFRPSTab({
                   placeholder="默认 8；0 = 不限制"
                 />
               </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="frps-vhost-http-port" className="text-muted-foreground">Vhost HTTP 端口（0 = 禁用 HTTP 隧道）</Label>
+                <Input
+                  id="frps-vhost-http-port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={frpsDraft.vhost_http_port ?? 0}
+                  disabled={busy}
+                  onChange={(event) => updateFRPSDraft({ vhost_http_port: Number(event.target.value) || 0 })}
+                  className="font-mono"
+                  placeholder="0（未启用）"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="frps-vhost-https-port" className="text-muted-foreground">Vhost HTTPS 端口（0 = 禁用 HTTPS 隧道）</Label>
+                <Input
+                  id="frps-vhost-https-port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={frpsDraft.vhost_https_port ?? 0}
+                  disabled={busy}
+                  onChange={(event) => updateFRPSDraft({ vhost_https_port: Number(event.target.value) || 0 })}
+                  className="font-mono"
+                  placeholder="0（未启用）"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="frps-tcpmux-port" className="text-muted-foreground">TCPMux 端口（0 = 禁用 TCPMux 隧道）</Label>
+                <Input
+                  id="frps-tcpmux-port"
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={frpsDraft.tcpmux_httpconnect_port ?? 0}
+                  disabled={busy}
+                  onChange={(event) => updateFRPSDraft({ tcpmux_httpconnect_port: Number(event.target.value) || 0 })}
+                  className="font-mono"
+                  placeholder="0（未启用）"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="frps-subdomain-host" className="text-muted-foreground">子域名后缀 (subdomain_host，留空则禁用子域名)</Label>
+                <Input
+                  id="frps-subdomain-host"
+                  value={frpsDraft.subdomain_host ?? ''}
+                  disabled={busy}
+                  onChange={(event) => updateFRPSDraft({ subdomain_host: event.target.value })}
+                  className="font-mono"
+                  placeholder="例如 frp.example.com"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-3 pt-2 border-t border-border">

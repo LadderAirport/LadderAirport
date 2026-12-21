@@ -117,13 +117,17 @@ func (s *Server) ApplyFRPServerConfig(
 	}
 	input := req.GetConfig()
 	config := frpsruntime.Config{
-		Enabled:           input.GetEnabled(),
-		BindAddr:          input.GetBindAddr(),
-		BindPort:          int(input.GetBindPort()),
-		ProxyBindAddr:     input.GetProxyBindAddr(),
-		AuthToken:         input.GetAuthToken(),
-		TLSForce:          input.GetTlsForce(),
-		MaxPortsPerClient: input.GetMaxPortsPerClient(),
+		Enabled:               input.GetEnabled(),
+		BindAddr:              input.GetBindAddr(),
+		BindPort:              int(input.GetBindPort()),
+		ProxyBindAddr:         input.GetProxyBindAddr(),
+		AuthToken:             input.GetAuthToken(),
+		TLSForce:              input.GetTlsForce(),
+		MaxPortsPerClient:     input.GetMaxPortsPerClient(),
+		VhostHTTPPort:         int(input.GetVhostHttpPort()),
+		VhostHTTPSPort:        int(input.GetVhostHttpsPort()),
+		TCPMuxHTTPConnectPort: int(input.GetTcpmuxHttpconnectPort()),
+		SubdomainHost:         input.GetSubdomainHost(),
 	}
 	for _, portRange := range input.GetAllowPorts() {
 		config.AllowPorts = append(config.AllowPorts, frpsruntime.PortRange{

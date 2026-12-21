@@ -70,6 +70,10 @@ message FRPServerConfig {
   string auth_token = 6;
   bool tls_force = 7;
   int64 max_ports_per_client = 8;
+  uint32 vhost_http_port = 9;
+  uint32 vhost_https_port = 10;
+  uint32 tcpmux_httpconnect_port = 11;
+  string subdomain_host = 12;
 }
 
 message ApplyFRPServerConfigRequest {

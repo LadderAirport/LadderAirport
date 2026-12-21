@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Globe2,
   UsersRound,
+  Cable,
 } from 'lucide-react'
 import { ApiError, AUTH_EXPIRED_EVENT, listNodes, logout } from './api/client'
 import { toast } from './lib/toast'
@@ -37,10 +38,12 @@ const RoutePlans = lazy(() => import('./pages/RoutePlans'))
 const Settings = lazy(() => import('./pages/Settings'))
 const PKI = lazy(() => import('./pages/PKI'))
 const DNSCertificates = lazy(() => import('./pages/DNSCertificates'))
+const FRPTunnels = lazy(() => import('./pages/FRPTunnels'))
 
 const NAV = [
   { path: '/', label: '节点', icon: <Server className="h-4 w-4" /> },
   { path: '/inbounds', label: '入站', icon: <Network className="h-4 w-4" /> },
+  { path: '/frp', label: 'FRP 穿透', icon: <Cable className="h-4 w-4" /> },
   { path: '/chains', label: '代理链', icon: <Waypoints className="h-4 w-4" /> },
   { path: '/route-plans', label: '路由计划', icon: <RouteIcon className="h-4 w-4" /> },
   { path: '/subscriptions', label: '订阅', icon: <Share2 className="h-4 w-4" /> },
@@ -123,6 +126,7 @@ function AppLayout() {
   const active = useMemo(() => {
     const path = location.pathname
     if (path.startsWith('/inbounds')) return '/inbounds'
+    if (path.startsWith('/frp')) return '/frp'
     if (path.startsWith('/chains')) return '/chains'
     if (path.startsWith('/route-plans')) return '/route-plans'
     if (path.startsWith('/subscriptions')) return '/subscriptions'
@@ -275,6 +279,7 @@ export default function App() {
           <Route element={<AppLayout />}>
             <Route path="/" element={<Fleet />} />
             <Route path="/inbounds" element={<Inbounds />} />
+            <Route path="/frp" element={<FRPTunnels />} />
             <Route path="/chains" element={<ProxyChains />} />
             <Route path="/route-plans" element={<RoutePlans />} />
             <Route path="/subscriptions" element={<Subscriptions />} />

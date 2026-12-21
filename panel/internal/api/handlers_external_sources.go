@@ -45,8 +45,12 @@ func (s *Server) handleCreateExternalSource(w http.ResponseWriter, r *http.Reque
 	if body.Enabled != nil {
 		enabled = *body.Enabled
 	}
-	interval := 0
+	interval := int(subscription.DefaultRefreshInterval.Seconds())
 	if body.RefreshIntervalSec != nil {
+		if *body.RefreshIntervalSec < 0 {
+			writeError(w, http.StatusBadRequest, "刷新间隔不能为负数")
+			return
+		}
 		interval = *body.RefreshIntervalSec
 	}
 	src := &store.ExternalSource{
@@ -109,6 +113,10 @@ func (s *Server) handleUpdateExternalSource(w http.ResponseWriter, r *http.Reque
 		existing.Enabled = *body.Enabled
 	}
 	if body.RefreshIntervalSec != nil {
+		if *body.RefreshIntervalSec < 0 {
+			writeError(w, http.StatusBadRequest, "刷新间隔不能为负数")
+			return
+		}
 		existing.RefreshIntervalSec = *body.RefreshIntervalSec
 	}
 	if err := s.Store.UpdateExternalSource(existing); err != nil {

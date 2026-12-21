@@ -542,6 +542,60 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_node_metrics_history_ts
 			ON node_metrics_history(collected_at_unix)`,
+		`CREATE TABLE IF NOT EXISTS frp_clients (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			note TEXT NOT NULL DEFAULT '',
+			token_ciphertext TEXT NOT NULL DEFAULT '',
+			token_hash TEXT NOT NULL UNIQUE,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			status TEXT NOT NULL DEFAULT 'unknown',
+			hostname TEXT NOT NULL DEFAULT '',
+			os TEXT NOT NULL DEFAULT '',
+			arch TEXT NOT NULL DEFAULT '',
+			version TEXT NOT NULL DEFAULT '',
+			applied_config_hash TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_seen_unix INTEGER NOT NULL DEFAULT 0,
+			last_ip TEXT NOT NULL DEFAULT '',
+			node_statuses_json TEXT NOT NULL DEFAULT '[]',
+			created_at_unix INTEGER NOT NULL,
+			updated_at_unix INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS frp_tunnels (
+			id TEXT PRIMARY KEY,
+			node_id TEXT NOT NULL,
+			client_id TEXT NOT NULL,
+			name TEXT NOT NULL,
+			type TEXT NOT NULL,
+			local_ip TEXT NOT NULL DEFAULT '127.0.0.1',
+			local_port INTEGER NOT NULL,
+			remote_port INTEGER NOT NULL DEFAULT 0,
+			custom_domains_json TEXT NOT NULL DEFAULT '[]',
+			subdomain TEXT NOT NULL DEFAULT '',
+			locations_json TEXT NOT NULL DEFAULT '[]',
+			host_header_rewrite TEXT NOT NULL DEFAULT '',
+			http_user TEXT NOT NULL DEFAULT '',
+			http_password TEXT NOT NULL DEFAULT '',
+			route_by_http_user TEXT NOT NULL DEFAULT '',
+			multiplexer TEXT NOT NULL DEFAULT '',
+			secret_key TEXT NOT NULL DEFAULT '',
+			allow_users_json TEXT NOT NULL DEFAULT '[]',
+			proxy_protocol_version TEXT NOT NULL DEFAULT '',
+			use_encryption INTEGER NOT NULL DEFAULT 0,
+			use_compression INTEGER NOT NULL DEFAULT 0,
+			bandwidth_limit TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at_unix INTEGER NOT NULL,
+			updated_at_unix INTEGER NOT NULL,
+			UNIQUE(node_id, name),
+			FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+			FOREIGN KEY (client_id) REFERENCES frp_clients(id) ON DELETE CASCADE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_frp_tunnels_client
+			ON frp_tunnels(client_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_frp_tunnels_node
+			ON frp_tunnels(node_id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -636,6 +690,10 @@ func (s *Store) migrate() error {
 		`ALTER TABLE nodes ADD COLUMN sys_downlink_bps INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE nodes ADD COLUMN sys_metrics_at_unix INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE nodes ADD COLUMN report_last_seen_unix INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE node_frps_configs ADD COLUMN vhost_http_port INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE node_frps_configs ADD COLUMN vhost_https_port INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE node_frps_configs ADD COLUMN tcpmux_httpconnect_port INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE node_frps_configs ADD COLUMN subdomain_host TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, stmt := range alters {
 		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on existing DBs

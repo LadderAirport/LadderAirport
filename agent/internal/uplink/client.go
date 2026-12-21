@@ -121,14 +121,18 @@ type syncResponse struct {
 }
 
 type frpsSyncConfig struct {
-	Enabled           bool            `json:"enabled"`
-	BindAddr          string          `json:"bind_addr"`
-	BindPort          int             `json:"bind_port"`
-	ProxyBindAddr     string          `json:"proxy_bind_addr"`
-	AllowPorts        []frpsPortRange `json:"allow_ports"`
-	AuthToken         string          `json:"auth_token"`
-	TLSForce          bool            `json:"tls_force"`
-	MaxPortsPerClient int64           `json:"max_ports_per_client"`
+	Enabled               bool            `json:"enabled"`
+	BindAddr              string          `json:"bind_addr"`
+	BindPort              int             `json:"bind_port"`
+	ProxyBindAddr         string          `json:"proxy_bind_addr"`
+	AllowPorts            []frpsPortRange `json:"allow_ports"`
+	AuthToken             string          `json:"auth_token"`
+	TLSForce              bool            `json:"tls_force"`
+	MaxPortsPerClient     int64           `json:"max_ports_per_client"`
+	VhostHTTPPort         int             `json:"vhost_http_port,omitempty"`
+	VhostHTTPSPort        int             `json:"vhost_https_port,omitempty"`
+	TCPMuxHTTPConnectPort int             `json:"tcpmux_httpconnect_port,omitempty"`
+	SubdomainHost         string          `json:"subdomain_host,omitempty"`
 }
 
 type frpsPortRange struct {
@@ -326,13 +330,17 @@ func (c *Client) applySync(ctx context.Context, resp syncResponse) error {
 		req := &agentv1.ApplyFRPServerConfigRequest{
 			ConfigHash: resp.FRPSHash,
 			Config: &agentv1.FRPServerConfig{
-				Enabled:           resp.FRPS.Enabled,
-				BindAddr:          resp.FRPS.BindAddr,
-				BindPort:          uint32(resp.FRPS.BindPort),
-				ProxyBindAddr:     resp.FRPS.ProxyBindAddr,
-				AuthToken:         resp.FRPS.AuthToken,
-				TlsForce:          resp.FRPS.TLSForce,
-				MaxPortsPerClient: resp.FRPS.MaxPortsPerClient,
+				Enabled:               resp.FRPS.Enabled,
+				BindAddr:              resp.FRPS.BindAddr,
+				BindPort:              uint32(resp.FRPS.BindPort),
+				ProxyBindAddr:         resp.FRPS.ProxyBindAddr,
+				AuthToken:             resp.FRPS.AuthToken,
+				TlsForce:              resp.FRPS.TLSForce,
+				MaxPortsPerClient:     resp.FRPS.MaxPortsPerClient,
+				VhostHttpPort:         uint32(resp.FRPS.VhostHTTPPort),
+				VhostHttpsPort:        uint32(resp.FRPS.VhostHTTPSPort),
+				TcpmuxHttpconnectPort: uint32(resp.FRPS.TCPMuxHTTPConnectPort),
+				SubdomainHost:         resp.FRPS.SubdomainHost,
 			},
 		}
 		for _, portRange := range resp.FRPS.AllowPorts {

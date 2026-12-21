@@ -16,15 +16,19 @@ import (
 )
 
 type frpsConfigRequest struct {
-	Enabled           bool                       `json:"enabled"`
-	BindAddr          string                     `json:"bind_addr"`
-	BindPort          int                        `json:"bind_port"`
-	ProxyBindAddr     string                     `json:"proxy_bind_addr"`
-	AllowPorts        []store.FRPServerPortRange `json:"allow_ports"`
-	AuthToken         string                     `json:"auth_token"`
-	RotateAuthToken   bool                       `json:"rotate_auth_token"`
-	TLSForce          bool                       `json:"tls_force"`
-	MaxPortsPerClient *int64                     `json:"max_ports_per_client"`
+	Enabled               bool                       `json:"enabled"`
+	BindAddr              string                     `json:"bind_addr"`
+	BindPort              int                        `json:"bind_port"`
+	ProxyBindAddr         string                     `json:"proxy_bind_addr"`
+	AllowPorts            []store.FRPServerPortRange `json:"allow_ports"`
+	AuthToken             string                     `json:"auth_token"`
+	RotateAuthToken       bool                       `json:"rotate_auth_token"`
+	TLSForce              bool                       `json:"tls_force"`
+	MaxPortsPerClient     *int64                     `json:"max_ports_per_client"`
+	VhostHTTPPort         int                        `json:"vhost_http_port"`
+	VhostHTTPSPort        int                        `json:"vhost_https_port"`
+	TCPMuxHTTPConnectPort int                        `json:"tcpmux_httpconnect_port"`
+	SubdomainHost         string                     `json:"subdomain_host"`
 	// ManagedDomainID binds a managed domain as the frpc-facing server address.
 	// Nil keeps the current binding; an empty string clears it.
 	ManagedDomainID *string `json:"managed_domain_id"`
@@ -39,14 +43,18 @@ type frpsConfigResponse struct {
 }
 
 type frpsDesiredConfig struct {
-	Enabled           bool                       `json:"enabled"`
-	BindAddr          string                     `json:"bind_addr"`
-	BindPort          int                        `json:"bind_port"`
-	ProxyBindAddr     string                     `json:"proxy_bind_addr"`
-	AllowPorts        []store.FRPServerPortRange `json:"allow_ports"`
-	AuthToken         string                     `json:"auth_token"`
-	TLSForce          bool                       `json:"tls_force"`
-	MaxPortsPerClient int64                      `json:"max_ports_per_client"`
+	Enabled               bool                       `json:"enabled"`
+	BindAddr              string                     `json:"bind_addr"`
+	BindPort              int                        `json:"bind_port"`
+	ProxyBindAddr         string                     `json:"proxy_bind_addr"`
+	AllowPorts            []store.FRPServerPortRange `json:"allow_ports"`
+	AuthToken             string                     `json:"auth_token"`
+	TLSForce              bool                       `json:"tls_force"`
+	MaxPortsPerClient     int64                      `json:"max_ports_per_client"`
+	VhostHTTPPort         int                        `json:"vhost_http_port,omitempty"`
+	VhostHTTPSPort        int                        `json:"vhost_https_port,omitempty"`
+	TCPMuxHTTPConnectPort int                        `json:"tcpmux_httpconnect_port,omitempty"`
+	SubdomainHost         string                     `json:"subdomain_host,omitempty"`
 }
 
 func defaultFRPSConfig(nodeID string) *store.FRPServerConfig {
@@ -177,6 +185,10 @@ func (s *Server) handlePutNodeFRPS(w http.ResponseWriter, r *http.Request) {
 	config.HasAuthToken = ciphertext != ""
 	config.TLSForce = desired.TLSForce
 	config.MaxPortsPerClient = desired.MaxPortsPerClient
+	config.VhostHTTPPort = desired.VhostHTTPPort
+	config.VhostHTTPSPort = desired.VhostHTTPSPort
+	config.TCPMuxHTTPConnectPort = desired.TCPMuxHTTPConnectPort
+	config.SubdomainHost = desired.SubdomainHost
 	config.ManagedDomainID = managedDomainID
 	config.DesiredHash = hash
 	if current != nil {
@@ -191,6 +203,7 @@ func (s *Server) handlePutNodeFRPS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.notifyAllFRPCClients()
 	if node.ControlMode == store.ControlModeUplink {
 		// Without a live WS socket the uplink node applies FRPS via config-sync;
 		// just persist and return. With a socket we fall through to the shared
@@ -500,6 +513,10 @@ func normalizeFRPSRequest(request frpsConfigRequest) frpsDesiredConfig {
 		ProxyBindAddr: proxyBindAddr, AllowPorts: allowPorts,
 		AuthToken: strings.TrimSpace(request.AuthToken),
 		TLSForce:  true, MaxPortsPerClient: maxPortsPerClient,
+		VhostHTTPPort:         request.VhostHTTPPort,
+		VhostHTTPSPort:        request.VhostHTTPSPort,
+		TCPMuxHTTPConnectPort: request.TCPMuxHTTPConnectPort,
+		SubdomainHost:         strings.TrimSpace(request.SubdomainHost),
 	}
 }
 
@@ -515,6 +532,27 @@ func validateFRPSDesired(config frpsDesiredConfig) error {
 	}
 	if config.BindPort < 1 || config.BindPort > 65535 {
 		return fmt.Errorf("FRPS 绑定端口必须在 1 到 65535 之间")
+	}
+	for _, opt := range []struct {
+		label string
+		port  int
+	}{
+		{"Vhost HTTP 端口", config.VhostHTTPPort},
+		{"Vhost HTTPS 端口", config.VhostHTTPSPort},
+		{"TCPMux 端口", config.TCPMuxHTTPConnectPort},
+	} {
+		if opt.port == 0 {
+			continue
+		}
+		if opt.port < 1 || opt.port > 65535 {
+			return fmt.Errorf("FRPS %s 必须在 1 到 65535 之间", opt.label)
+		}
+		if opt.port == config.BindPort {
+			return fmt.Errorf("FRPS %s 不能与控制端口 %d 相同", opt.label, config.BindPort)
+		}
+	}
+	if strings.ContainsAny(config.SubdomainHost, " \t\r\n") {
+		return fmt.Errorf("FRPS 子域名后缀不能包含空白字符")
 	}
 	if config.AuthToken == "" {
 		return fmt.Errorf("启用 FRPS 时必须提供认证令牌")
@@ -553,7 +591,11 @@ func (config frpsDesiredConfig) toProto() *agentv1.FRPServerConfig {
 		Enabled: config.Enabled, BindAddr: config.BindAddr,
 		BindPort: uint32(config.BindPort), ProxyBindAddr: config.ProxyBindAddr,
 		AuthToken: config.AuthToken, TlsForce: config.TLSForce,
-		MaxPortsPerClient: config.MaxPortsPerClient,
+		MaxPortsPerClient:     config.MaxPortsPerClient,
+		VhostHttpPort:         uint32(config.VhostHTTPPort),
+		VhostHttpsPort:        uint32(config.VhostHTTPSPort),
+		TcpmuxHttpconnectPort: uint32(config.TCPMuxHTTPConnectPort),
+		SubdomainHost:         config.SubdomainHost,
 	}
 	for _, portRange := range config.AllowPorts {
 		out.AllowPorts = append(out.AllowPorts, &agentv1.FRPServerPortRange{

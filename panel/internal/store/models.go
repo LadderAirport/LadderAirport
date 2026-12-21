@@ -127,6 +127,10 @@ type FRPServerConfig struct {
 	HasAuthToken        bool                 `json:"has_auth_token"`
 	TLSForce            bool                 `json:"tls_force"`
 	MaxPortsPerClient   int64                `json:"max_ports_per_client"`
+	VhostHTTPPort         int                `json:"vhost_http_port"`
+	VhostHTTPSPort        int                `json:"vhost_https_port"`
+	TCPMuxHTTPConnectPort int                `json:"tcpmux_httpconnect_port"`
+	SubdomainHost         string             `json:"subdomain_host"`
 	// ManagedDomainID optionally binds a managed domain as the frpc-facing
 	// server address. Display only — the agent-side FRPS bind config is unchanged.
 	ManagedDomainID string `json:"managed_domain_id,omitempty"`
@@ -515,7 +519,7 @@ type ExternalSource struct {
 	URL                string            `json:"url"`
 	Headers            map[string]string `json:"headers,omitempty"`
 	Enabled            bool              `json:"enabled"`
-	RefreshIntervalSec int               `json:"refresh_interval_sec"` // 0 = default (24h)
+	RefreshIntervalSec int               `json:"refresh_interval_sec"` // 0 = manual only (no auto-refresh)
 	LastFetchUnix      int64             `json:"last_fetch_unix"`
 	LastSuccessUnix    int64             `json:"last_success_unix"`
 	LastError          string            `json:"last_error,omitempty"`
@@ -702,4 +706,67 @@ type AutomationAuditLog struct {
 	Outcome       string `json:"outcome,omitempty"`
 	Detail        string `json:"detail,omitempty"`
 	CreatedAtUnix int64  `json:"created_at_unix"`
+}
+
+// FRPClientNodeStatus records the client-reported connection state toward one FRPS node.
+type FRPClientNodeStatus struct {
+	NodeID      string `json:"node_id"`
+	State       string `json:"state"`
+	TunnelCount int    `json:"tunnel_count"`
+	LastError   string `json:"last_error,omitempty"`
+}
+
+// FRPClient represents a managed ladder-frpc device authenticated via Bearer token.
+type FRPClient struct {
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Note               string                `json:"note"`
+	TokenCiphertext    string                `json:"-"`
+	TokenHash          string                `json:"-"`
+	Enabled            bool                  `json:"enabled"`
+	Status             string                `json:"status"` // online, offline, unknown
+	Hostname           string                `json:"hostname"`
+	OS                 string                `json:"os"`
+	Arch               string                `json:"arch"`
+	Version            string                `json:"version"`
+	AppliedConfigHash  string                `json:"applied_config_hash"`
+	ExpectedConfigHash string                `json:"expected_config_hash,omitempty"`
+	LastError          string                `json:"last_error"`
+	LastSeenUnix       int64                 `json:"last_seen_unix"`
+	LastIP             string                `json:"last_ip"`
+	NodeStatuses       []FRPClientNodeStatus `json:"node_statuses"`
+	TunnelCount        int                   `json:"tunnel_count"`
+	CreatedAtUnix      int64                 `json:"created_at_unix"`
+	UpdatedAtUnix      int64                 `json:"updated_at_unix"`
+}
+
+// FRPTunnel represents a single FRP tunnel managed on Panel and pulled by ladder-frpc.
+type FRPTunnel struct {
+	ID                   string   `json:"id"`
+	NodeID               string   `json:"node_id"`
+	NodeName             string   `json:"node_name,omitempty"`
+	ClientID             string   `json:"client_id"`
+	ClientName           string   `json:"client_name,omitempty"`
+	Name                 string   `json:"name"`
+	Type                 string   `json:"type"` // tcp, udp, http, https, tcpmux, stcp, xtcp, sudp
+	LocalIP              string   `json:"local_ip"`
+	LocalPort            int      `json:"local_port"`
+	RemotePort           int      `json:"remote_port"`
+	CustomDomains        []string `json:"custom_domains"`
+	Subdomain            string   `json:"subdomain"`
+	Locations            []string `json:"locations"`
+	HostHeaderRewrite    string   `json:"host_header_rewrite"`
+	HTTPUser             string   `json:"http_user"`
+	HTTPPassword         string   `json:"http_password"`
+	RouteByHTTPUser      string   `json:"route_by_http_user"`
+	Multiplexer          string   `json:"multiplexer"`
+	SecretKey            string   `json:"secret_key"`
+	AllowUsers           []string `json:"allow_users"`
+	ProxyProtocolVersion string   `json:"proxy_protocol_version"`
+	UseEncryption        bool     `json:"use_encryption"`
+	UseCompression       bool     `json:"use_compression"`
+	BandwidthLimit       string   `json:"bandwidth_limit"`
+	Enabled              bool     `json:"enabled"`
+	CreatedAtUnix        int64    `json:"created_at_unix"`
+	UpdatedAtUnix        int64    `json:"updated_at_unix"`
 }

@@ -23,14 +23,18 @@ type PortRange struct {
 }
 
 type Config struct {
-	Enabled           bool        `json:"enabled"`
-	BindAddr          string      `json:"bind_addr"`
-	BindPort          int         `json:"bind_port"`
-	ProxyBindAddr     string      `json:"proxy_bind_addr"`
-	AllowPorts        []PortRange `json:"allow_ports"`
-	AuthToken         string      `json:"auth_token"`
-	TLSForce          bool        `json:"tls_force"`
-	MaxPortsPerClient int64       `json:"max_ports_per_client"`
+	Enabled               bool        `json:"enabled"`
+	BindAddr              string      `json:"bind_addr"`
+	BindPort              int         `json:"bind_port"`
+	ProxyBindAddr         string      `json:"proxy_bind_addr"`
+	AllowPorts            []PortRange `json:"allow_ports"`
+	AuthToken             string      `json:"auth_token"`
+	TLSForce              bool        `json:"tls_force"`
+	MaxPortsPerClient     int64       `json:"max_ports_per_client"`
+	VhostHTTPPort         int         `json:"vhost_http_port,omitempty"`
+	VhostHTTPSPort        int         `json:"vhost_https_port,omitempty"`
+	TCPMuxHTTPConnectPort int         `json:"tcpmux_httpconnect_port,omitempty"`
+	SubdomainHost         string      `json:"subdomain_host,omitempty"`
 }
 
 func (c Config) Normalize() Config {
@@ -46,6 +50,7 @@ func (c Config) Normalize() Config {
 		c.ProxyBindAddr = c.BindAddr
 	}
 	c.AuthToken = strings.TrimSpace(c.AuthToken)
+	c.SubdomainHost = strings.TrimSpace(c.SubdomainHost)
 	if c.AllowPorts == nil {
 		c.AllowPorts = []PortRange{}
 	}
@@ -65,6 +70,24 @@ func (c Config) Validate() error {
 	}
 	if err := validatePort(c.BindPort, "bind_port"); err != nil {
 		return err
+	}
+	for _, opt := range []struct {
+		name string
+		port int
+	}{
+		{"vhost_http_port", c.VhostHTTPPort},
+		{"vhost_https_port", c.VhostHTTPSPort},
+		{"tcpmux_httpconnect_port", c.TCPMuxHTTPConnectPort},
+	} {
+		if opt.port == 0 {
+			continue
+		}
+		if err := validatePort(opt.port, opt.name); err != nil {
+			return err
+		}
+		if opt.port == c.BindPort {
+			return fmt.Errorf("FRPS %s 不能与控制端口 %d 相同", opt.name, c.BindPort)
+		}
 	}
 	if c.AuthToken == "" {
 		return fmt.Errorf("FRPS auth_token 不能为空")
@@ -128,6 +151,10 @@ func (c Config) serverConfig() (*v1.ServerConfig, error) {
 		BindAddr:               c.BindAddr,
 		BindPort:               c.BindPort,
 		ProxyBindAddr:          c.ProxyBindAddr,
+		VhostHTTPPort:          c.VhostHTTPPort,
+		VhostHTTPSPort:         c.VhostHTTPSPort,
+		TCPMuxHTTPConnectPort:  c.TCPMuxHTTPConnectPort,
+		SubDomainHost:          c.SubdomainHost,
 		MaxPortsPerClient:      c.MaxPortsPerClient,
 		DetailedErrorsToClient: &detailedErrors,
 		Auth: v1.AuthServerConfig{

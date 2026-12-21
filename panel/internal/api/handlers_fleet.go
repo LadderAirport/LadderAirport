@@ -102,6 +102,9 @@ func (s *Server) RunNodeLivenessLoop(ctx context.Context, interval time.Duration
 		for _, id := range changed {
 			s.publishNodeUpsert(id)
 		}
+		if _, err := s.Store.MarkStaleFRPClientsOffline(cutoff); err != nil && ctx.Err() == nil {
+			log.Printf("本地 FRP 客户端判活失败：%v", err)
+		}
 	}
 	runOnce()
 	ticker := time.NewTicker(interval)

@@ -289,13 +289,17 @@ func (s *Server) desiredFRPSForSync(nodeID string) (*frpsDesiredConfig, string, 
 		return nil, "", err
 	}
 	desired := frpsDesiredConfig{
-		Enabled:           config.Enabled,
-		BindAddr:          config.BindAddr,
-		BindPort:          config.BindPort,
-		ProxyBindAddr:     config.ProxyBindAddr,
-		AllowPorts:        config.AllowPorts,
-		TLSForce:          config.TLSForce,
-		MaxPortsPerClient: config.MaxPortsPerClient,
+		Enabled:               config.Enabled,
+		BindAddr:              config.BindAddr,
+		BindPort:              config.BindPort,
+		ProxyBindAddr:         config.ProxyBindAddr,
+		AllowPorts:            config.AllowPorts,
+		TLSForce:              config.TLSForce,
+		MaxPortsPerClient:     config.MaxPortsPerClient,
+		VhostHTTPPort:         config.VhostHTTPPort,
+		VhostHTTPSPort:        config.VhostHTTPSPort,
+		TCPMuxHTTPConnectPort: config.TCPMuxHTTPConnectPort,
+		SubdomainHost:         config.SubdomainHost,
 	}
 	if config.AuthTokenCiphertext != "" && s.Secrets != nil {
 		raw, decErr := s.Secrets.Decrypt(config.AuthTokenCiphertext, frpsTokenAAD(nodeID))

@@ -243,6 +243,10 @@ export interface FRPServerConfig {
   generated_auth_token?: string
   tls_force: boolean
   max_ports_per_client: number
+  vhost_http_port?: number
+  vhost_https_port?: number
+  tcpmux_httpconnect_port?: number
+  subdomain_host?: string
   /** Bound managed domain used as the frpc-facing server address; empty = node address. */
   managed_domain_id?: string
   /** frpc dial host: bound domain FQDN, otherwise node public/control address. */
@@ -269,6 +273,10 @@ export interface PutFRPServerConfigInput {
   rotate_auth_token?: boolean
   tls_force: boolean
   max_ports_per_client: number
+  vhost_http_port?: number
+  vhost_https_port?: number
+  tcpmux_httpconnect_port?: number
+  subdomain_host?: string
   /** Managed domain id to bind as frpc server address; empty string clears the binding. */
   managed_domain_id?: string
 }
@@ -1530,4 +1538,192 @@ export function previewExternalSource(id: string): Promise<{
   source: Partial<ExternalSource>
 }> {
   return request('GET', `/external-sources/${id}/preview`)
+}
+
+// --- Managed FRP Clients, Tunnels & Observations ---
+
+export interface FRPNodeSummary {
+  node_id: string
+  node_name: string
+  node_status: string
+  control_mode: string
+  enabled: boolean
+  server_addr: string
+  bind_port: number
+  allow_ports: { start: number; end: number }[]
+  tls_force: boolean
+  max_ports_per_client: number
+  vhost_http_port: number
+  vhost_https_port: number
+  tcpmux_httpconnect_port: number
+  subdomain_host: string
+  runtime_state: string
+  frps_version: string
+  last_error: string
+}
+
+export interface FRPClientNodeStatus {
+  node_id: string
+  state: string
+  tunnel_count: number
+  last_error?: string
+}
+
+export interface ManagedFRPClient {
+  id: string
+  name: string
+  note: string
+  enabled: boolean
+  status: string
+  hostname: string
+  os: string
+  arch: string
+  version: string
+  applied_config_hash: string
+  expected_config_hash?: string
+  last_error: string
+  last_seen_unix: number
+  last_ip: string
+  node_statuses: FRPClientNodeStatus[]
+  tunnel_count: number
+  created_at_unix: number
+  updated_at_unix: number
+}
+
+export interface ManagedFRPTunnel {
+  id: string
+  node_id: string
+  node_name?: string
+  client_id: string
+  client_name?: string
+  name: string
+  type: string
+  local_ip: string
+  local_port: number
+  remote_port: number
+  custom_domains: string[]
+  subdomain: string
+  locations: string[]
+  host_header_rewrite: string
+  http_user: string
+  http_password: string
+  route_by_http_user: string
+  multiplexer: string
+  secret_key: string
+  allow_users: string[]
+  proxy_protocol_version: string
+  use_encryption: boolean
+  use_compression: boolean
+  bandwidth_limit: string
+  enabled: boolean
+  created_at_unix: number
+  updated_at_unix: number
+}
+
+export interface FRPObservedClient {
+  node_id: string
+  node_name: string
+  client_id: string
+  run_id: string
+  user: string
+  version: string
+  wire_protocol: string
+  hostname: string
+  client_ip: string
+  connected_at_unix: number
+  online: boolean
+}
+
+export interface FRPObservedProxy {
+  node_id: string
+  node_name: string
+  name: string
+  type: string
+  status: string
+  user: string
+  client_id: string
+  local_ip: string
+  local_port: number
+  remote_port?: number
+  custom_domains?: string[]
+  subdomain?: string
+  current_connections: number
+  traffic_in_bytes: number
+  traffic_out_bytes: number
+  last_start_time?: string
+}
+
+export interface FRPObservations {
+  clients: FRPObservedClient[]
+  proxies: FRPObservedProxy[]
+  node_errors: { node_id: string; node_name: string; error: string }[]
+}
+
+export function listFRPNodes(): Promise<FRPNodeSummary[]> {
+  return request('GET', '/frp/nodes')
+}
+
+export function listFRPClients(): Promise<ManagedFRPClient[]> {
+  return request('GET', '/frp/clients')
+}
+
+export function createFRPClient(body: {
+  name: string
+  note: string
+  enabled: boolean
+}): Promise<{ client: ManagedFRPClient; generated_token: string }> {
+  return request('POST', '/frp/clients', body)
+}
+
+export function updateFRPClient(
+  id: string,
+  body: { name: string; note: string; enabled: boolean },
+): Promise<ManagedFRPClient> {
+  return request('PUT', `/frp/clients/${id}`, body)
+}
+
+export function deleteFRPClient(id: string): Promise<{ ok: boolean }> {
+  return request('DELETE', `/frp/clients/${id}`)
+}
+
+export function revealFRPClientToken(id: string): Promise<{ client_token: string }> {
+  return request('POST', `/frp/clients/${id}/token/reveal`)
+}
+
+export function rotateFRPClientToken(id: string): Promise<{ client_token: string }> {
+  return request('POST', `/frp/clients/${id}/token/rotate`)
+}
+
+export function listFRPTunnels(params?: {
+  node_id?: string
+  client_id?: string
+}): Promise<ManagedFRPTunnel[]> {
+  const qs = new URLSearchParams()
+  if (params?.node_id) qs.set('node_id', params.node_id)
+  if (params?.client_id) qs.set('client_id', params.client_id)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request('GET', `/frp/tunnels${suffix}`)
+}
+
+export function createFRPTunnel(body: Partial<ManagedFRPTunnel>): Promise<ManagedFRPTunnel> {
+  return request('POST', '/frp/tunnels', body)
+}
+
+export function updateFRPTunnel(
+  id: string,
+  body: Partial<ManagedFRPTunnel>,
+): Promise<ManagedFRPTunnel> {
+  return request('PUT', `/frp/tunnels/${id}`, body)
+}
+
+export function toggleFRPTunnel(id: string, enabled: boolean): Promise<ManagedFRPTunnel> {
+  return request('POST', `/frp/tunnels/${id}/toggle`, { enabled })
+}
+
+export function deleteFRPTunnel(id: string): Promise<{ ok: boolean }> {
+  return request('DELETE', `/frp/tunnels/${id}`)
+}
+
+export function getFRPObservations(): Promise<FRPObservations> {
+  return request('GET', '/frp/observations')
 }

@@ -654,8 +654,8 @@ export default function Subscriptions() {
       return
     }
     const interval = Number(sourceEditor.interval)
-    if (Number.isNaN(interval) || interval <= 0) {
-      setEditorError('刷新间隔必须为大于 0 的数字（秒）')
+    if (Number.isNaN(interval) || interval < 0) {
+      setEditorError('刷新间隔必须为不小于 0 的数字（秒），0 表示不自动刷新')
       return
     }
     let headers: Record<string, string> = {}
@@ -1514,17 +1514,36 @@ export default function Subscriptions() {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-xs">后台自动刷新间隔 (秒)</Label>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">后台自动刷新间隔 (秒)</Label>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-muted-foreground">自动刷新</span>
+                  <Switch
+                    checked={Number(sourceEditor.interval) > 0}
+                    onCheckedChange={(v) =>
+                      setSourceEditor({
+                        ...sourceEditor,
+                        interval: v
+                          ? Number(sourceEditor.interval) > 0
+                            ? sourceEditor.interval
+                            : 86400
+                          : 0,
+                      })
+                    }
+                  />
+                </div>
+              </div>
               <Input
                 type="number"
+                min={0}
                 value={sourceEditor.interval}
                 onChange={(e) => setSourceEditor({ ...sourceEditor, interval: e.target.value })}
-                placeholder="86400 (默认 24 小时)"
+                placeholder="86400 (0 表示不自动刷新)"
                 className="font-mono text-xs"
               />
               <span className="text-[10px] text-muted-foreground block">
-                常用提示：86400 秒 = 24 小时，43200 秒 = 12 小时。
+                设为 0 表示不自动刷新（仅手动刷新）；常用提示：86400 秒 = 24 小时，43200 秒 = 12 小时。
               </span>
             </div>
 
@@ -1540,7 +1559,7 @@ export default function Subscriptions() {
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-border">
-              <Label className="text-xs text-muted-foreground">启用自动抓取</Label>
+              <Label className="text-xs text-muted-foreground">启用该外部订阅源</Label>
               <Switch
                 checked={sourceEditor.enabled}
                 onCheckedChange={(v) => setSourceEditor({ ...sourceEditor, enabled: v })}
@@ -1761,7 +1780,7 @@ function parseHeadersText(text: string): Record<string, string> {
 }
 
 function formatInterval(seconds: number): string {
-  if (!seconds || seconds <= 0) return '—'
+  if (!seconds || seconds <= 0) return '不自动刷新'
   if (seconds >= 86400 && seconds % 86400 === 0) {
     return `${seconds / 86400} 天`
   }

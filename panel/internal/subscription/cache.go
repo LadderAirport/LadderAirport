@@ -93,6 +93,12 @@ func (a *Aggregator) EndpointsForSources(ctx context.Context, sources []store.Ex
 }
 
 func (a *Aggregator) bodyForSource(ctx context.Context, src store.ExternalSource, now int64, ttl time.Duration) (body []byte, kind string, warn string) {
+	if ttl <= 0 {
+		if src.CachedBody != "" {
+			return []byte(src.CachedBody), src.ContentType, ""
+		}
+		return nil, "", "未开启自动刷新且暂无缓存，请先手动刷新"
+	}
 	fresh := src.CachedBody != "" && src.LastSuccessUnix > 0 && now-src.LastSuccessUnix < int64(ttl.Seconds())
 	staleOK := src.CachedBody != "" && src.LastSuccessUnix > 0 && now-src.LastSuccessUnix < int64((ttl+StaleGrace).Seconds())
 
@@ -217,6 +223,9 @@ func (a *Aggregator) refreshDue(ctx context.Context) {
 			continue
 		}
 		ttl := effectiveTTL(src.RefreshIntervalSec)
+		if ttl <= 0 {
+			continue
+		}
 		due := src.LastSuccessUnix == 0 || now-src.LastSuccessUnix >= int64(ttl.Seconds())
 		if !due {
 			continue
@@ -238,7 +247,7 @@ func (a *Aggregator) refreshDue(ctx context.Context) {
 
 func effectiveTTL(sec int) time.Duration {
 	if sec <= 0 {
-		return DefaultRefreshInterval
+		return 0
 	}
 	d := time.Duration(sec) * time.Second
 	if d < MinRefreshInterval {

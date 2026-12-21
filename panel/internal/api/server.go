@@ -90,6 +90,11 @@ type Server struct {
 	cmdMu      sync.Mutex
 	cmdWaiters map[string]chan struct{}
 
+	// frpcNotifyMu guards frpcWaiters, the per-client long-poll wakeup channels
+	// used by ladder-frpc config sync.
+	frpcNotifyMu sync.Mutex
+	frpcWaiters  map[string]chan struct{}
+
 	// Uplink holds live Agent↔Panel WebSocket connections. When a node has a
 	// live socket here, real-time operations (probe/logs/protocol certs/DNS
 	// probe/FRPS/…) run over it with full gRPC parity; the HTTP report +
@@ -217,6 +222,13 @@ func isPublicAPI(r *http.Request) bool {
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/sub/") {
 		return true
 	}
+	// Managed ladder-frpc pull & report (authenticated via per-client Bearer token).
+	if (r.Method == http.MethodHead || r.Method == http.MethodGet) && r.URL.Path == "/api/v1/frpc/config" {
+		return true
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/frpc/report" {
+		return true
+	}
 	return false
 }
 
@@ -284,6 +296,24 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/nodes/{id}/frps/start", s.handleStartNodeFRPS)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/frps/stop", s.handleStopNodeFRPS)
 	mux.HandleFunc("POST /api/v1/nodes/{id}/frps/token/reveal", s.handleRevealNodeFRPSToken)
+
+	// Managed FRP clients, tunnels, and observations (integrated with embedded FRPS).
+	mux.HandleFunc("GET /api/v1/frp/nodes", s.handleListFRPNodes)
+	mux.HandleFunc("GET /api/v1/frp/clients", s.handleListFRPClients)
+	mux.HandleFunc("POST /api/v1/frp/clients", s.handleCreateFRPClient)
+	mux.HandleFunc("PUT /api/v1/frp/clients/{id}", s.handleUpdateFRPClient)
+	mux.HandleFunc("DELETE /api/v1/frp/clients/{id}", s.handleDeleteFRPClient)
+	mux.HandleFunc("POST /api/v1/frp/clients/{id}/token/reveal", s.handleRevealFRPClientToken)
+	mux.HandleFunc("POST /api/v1/frp/clients/{id}/token/rotate", s.handleRotateFRPClientToken)
+	mux.HandleFunc("GET /api/v1/frp/tunnels", s.handleListFRPTunnels)
+	mux.HandleFunc("POST /api/v1/frp/tunnels", s.handleCreateFRPTunnel)
+	mux.HandleFunc("PUT /api/v1/frp/tunnels/{id}", s.handleUpdateFRPTunnel)
+	mux.HandleFunc("POST /api/v1/frp/tunnels/{id}/toggle", s.handleToggleFRPTunnel)
+	mux.HandleFunc("DELETE /api/v1/frp/tunnels/{id}", s.handleDeleteFRPTunnel)
+	mux.HandleFunc("GET /api/v1/frp/observations", s.handleGetFRPObservations)
+	mux.HandleFunc("HEAD /api/v1/frpc/config", s.handleFRPCConfig)
+	mux.HandleFunc("GET /api/v1/frpc/config", s.handleFRPCConfig)
+	mux.HandleFunc("POST /api/v1/frpc/report", s.handleFRPCReport)
 
 	// Admin-facing read of a queued uplink command's status/result.
 	mux.HandleFunc("GET /api/v1/commands/{id}", s.handleGetCommand)
