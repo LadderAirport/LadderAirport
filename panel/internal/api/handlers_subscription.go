@@ -80,6 +80,7 @@ type createSubBody struct {
 	ChainIDs           []string                        `json:"chain_ids"`
 	IncludeAllChains   *bool                           `json:"include_all_chains"`
 	ExternalSourceIDs  []string                        `json:"external_source_ids"`
+	RoutePlanID        string                          `json:"route_plan_id"`
 	UserID             string                          `json:"user_id"`
 	Enabled            *bool                           `json:"enabled"`
 }
@@ -144,6 +145,9 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		IncludeAllChains:   includeAllChains,
 		Enabled:            enabled,
 	}
+	if !s.setSubscriptionRoutePlan(w, sub, body.RoutePlanID) {
+		return
+	}
 	if err := s.Store.CreateSubscription(sub); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -164,6 +168,28 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.scheduleAdmissionReapply()
 	}
 	writeJSON(w, http.StatusCreated, s.enrichSub(r, sub))
+}
+
+// setSubscriptionRoutePlan applies the same binding rules to creation and updates.
+func (s *Server) setSubscriptionRoutePlan(w http.ResponseWriter, sub *store.Subscription, id string) bool {
+	planID := strings.TrimSpace(id)
+	if planID != "" {
+		plan, err := s.Store.GetRoutePlan(planID)
+		if err != nil {
+			if isNotFound(err) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("路由计划不存在：%s", planID))
+			} else {
+				writeError(w, http.StatusInternalServerError, err.Error())
+			}
+			return false
+		}
+		if plan.Scope != "subscription" {
+			writeError(w, http.StatusBadRequest, "只能绑定订阅级路由计划（scope=subscription）")
+			return false
+		}
+	}
+	sub.RoutePlanID = planID
+	return true
 }
 
 func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -240,24 +266,8 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	if body.Enabled != nil {
 		existing.Enabled = *body.Enabled
 	}
-	if body.RoutePlanID != nil {
-		planID := strings.TrimSpace(*body.RoutePlanID)
-		if planID != "" {
-			plan, err := s.Store.GetRoutePlan(planID)
-			if err != nil {
-				if isNotFound(err) {
-					writeError(w, http.StatusBadRequest, fmt.Sprintf("路由计划不存在：%s", planID))
-					return
-				}
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if plan.Scope != "subscription" {
-				writeError(w, http.StatusBadRequest, "只能绑定订阅级路由计划（scope=subscription）")
-				return
-			}
-		}
-		existing.RoutePlanID = planID
+	if body.RoutePlanID != nil && !s.setSubscriptionRoutePlan(w, existing, *body.RoutePlanID) {
+		return
 	}
 	if body.UserID != nil {
 		userID, err := s.validateSubscriptionUser(*body.UserID)

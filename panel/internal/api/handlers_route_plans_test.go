@@ -199,6 +199,62 @@ func TestRoutePlanAPIValidation(t *testing.T) {
 	}
 }
 
+func TestCreateSubscriptionWithRoutePlan(t *testing.T) {
+	ts, client, st := newTestServer(t, nil, nil)
+	resp := login(t, client, ts.URL, "admin")
+	resp.Body.Close()
+
+	owner := &store.Subscription{Name: "owner", Token: "owner-token", Enabled: true}
+	if err := st.CreateSubscription(owner); err != nil {
+		t.Fatal(err)
+	}
+	plan := &store.RoutePlan{Name: "per-subscription", Scope: "subscription", SubscriptionID: owner.ID, Enabled: true}
+	global := &store.RoutePlan{Name: "global", Scope: "global", Enabled: true}
+	for _, item := range []*store.RoutePlan{plan, global} {
+		if err := st.CreateRoutePlan(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, planID string
+		wantStatus   int
+	}{
+		{"selected", " " + plan.ID + " ", http.StatusCreated},
+		{"empty", "", http.StatusCreated},
+		{"missing", "missing-plan", http.StatusBadRequest},
+		{"global", global.ID, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, payload := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/subscriptions",
+				map[string]any{"name": tc.name, "include_all_chains": true, "route_plan_id": tc.planID})
+			if response.StatusCode != tc.wantStatus {
+				t.Fatalf("create status = %d, want %d", response.StatusCode, tc.wantStatus)
+			}
+			if tc.wantStatus == http.StatusCreated {
+				want := strings.TrimSpace(tc.planID)
+				saved, err := st.GetSubscription(payload["id"].(string))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.RoutePlanID != want || payload["route_plan_id"] != want {
+					t.Fatalf("route_plan_id: stored %q, response %v, want %q", saved.RoutePlanID, payload["route_plan_id"], want)
+				}
+			} else {
+				subs, err := st.ListSubscriptions()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, sub := range subs {
+					if sub.Name == tc.name {
+						t.Fatal("rejected request persisted a subscription")
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestRoutePlanSubscriptionBinding(t *testing.T) {
 	ts, client, st := newTestServer(t, nil, nil)
 	resp := login(t, client, ts.URL, "admin")
