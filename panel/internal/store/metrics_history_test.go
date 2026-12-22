@@ -137,6 +137,84 @@ func TestMetricsHistoryPersistenceThrottlingAndPruning(t *testing.T) {
 	}
 }
 
+func TestNodeReportRollsBackOnHistoryFailure(t *testing.T) {
+	st := openMetricsTestStore(t)
+	node := &Node{Name: "test", Status: "unknown"}
+	if err := st.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER reject_sample BEFORE INSERT ON node_metrics_history
+		BEGIN SELECT RAISE(ABORT, 'history insert failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	report := NodeReport{CollectedAtUnix: time.Now().Unix(), HasMetrics: true, Connections: 17, Status: "online"}
+	if applied, err := st.ApplyNodeReport(node.ID, report); err == nil || applied {
+		t.Fatalf("failed sample write: applied=%v err=%v", applied, err)
+	}
+	got, err := st.GetNode(node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReportLastSeenUnix != 0 || got.Connections != 0 || got.Status != "unknown" {
+		t.Fatalf("failed report changed snapshot: last seen=%d connections=%d status=%q",
+			got.ReportLastSeenUnix, got.Connections, got.Status)
+	}
+	if _, err := st.db.Exec("DROP TRIGGER reject_sample"); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := st.ApplyNodeReport(node.ID, report); err != nil || !applied {
+		t.Fatalf("retry: applied=%v err=%v", applied, err)
+	}
+	points, err := st.ListNodeMetricsHistory(node.ID, report.CollectedAtUnix, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 1 || points[0].Connections != report.Connections || points[0].CollectedAtUnix != report.CollectedAtUnix {
+		t.Fatalf("unexpected history after retry: %+v", points)
+	}
+}
+
+func TestConcurrentMetricsHistoryMatchesCollectionTime(t *testing.T) {
+	st := openMetricsTestStore(t)
+	node := &Node{Name: "concurrent"}
+	if err := st.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	const reports = 32
+	first := time.Now().Unix() - reports*MetricsHistorySampleInterval
+	start := make(chan struct{})
+	done := make(chan error, reports)
+	for i := int64(1); i <= reports; i++ {
+		go func() {
+			<-start
+			_, err := st.ApplyNodeReport(node.ID, NodeReport{
+				CollectedAtUnix: first + i*MetricsHistorySampleInterval,
+				HasMetrics:      true,
+				Connections:     i,
+			})
+			done <- err
+		}()
+	}
+	close(start)
+	for range reports {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	points, err := st.ListNodeMetricsHistory(node.ID, first, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) == 0 || points[len(points)-1].Connections != reports {
+		t.Fatalf("missing latest sample: %+v", points)
+	}
+	for _, p := range points {
+		if want := (p.CollectedAtUnix - first) / MetricsHistorySampleInterval; p.Connections != want {
+			t.Errorf("sample at %d: connections=%d, want %d", p.CollectedAtUnix, p.Connections, want)
+		}
+	}
+}
+
 func TestMarkStaleReportedNodesUnreachableSkipsLegacyPush(t *testing.T) {
 	st := openMetricsTestStore(t)
 	now := time.Now().Unix()
