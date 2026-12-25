@@ -90,10 +90,11 @@ type Server struct {
 	cmdMu      sync.Mutex
 	cmdWaiters map[string]chan struct{}
 
-	// frpcNotifyMu guards frpcWaiters, the per-client long-poll wakeup channels
-	// used by ladder-frpc config sync.
+	// frpcNotifyMu guards frpcWaiters (HTTP long-poll fallback) and frpcSessions
+	// (live ladder-frpc WebSocket connections).
 	frpcNotifyMu sync.Mutex
 	frpcWaiters  map[string]chan struct{}
+	frpcSessions map[string]*frpcWSSession
 
 	// Uplink holds live Agent↔Panel WebSocket connections. When a node has a
 	// live socket here, real-time operations (probe/logs/protocol certs/DNS
@@ -222,11 +223,14 @@ func isPublicAPI(r *http.Request) bool {
 	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/sub/") {
 		return true
 	}
-	// Managed ladder-frpc pull & report (authenticated via per-client Bearer token).
+	// Managed ladder-frpc pull, report, and live WebSocket (per-client Bearer token).
 	if (r.Method == http.MethodHead || r.Method == http.MethodGet) && r.URL.Path == "/api/v1/frpc/config" {
 		return true
 	}
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/frpc/report" {
+		return true
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/api/v1/frpc/ws" {
 		return true
 	}
 	return false
@@ -314,6 +318,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("HEAD /api/v1/frpc/config", s.handleFRPCConfig)
 	mux.HandleFunc("GET /api/v1/frpc/config", s.handleFRPCConfig)
 	mux.HandleFunc("POST /api/v1/frpc/report", s.handleFRPCReport)
+	mux.HandleFunc("GET /api/v1/frpc/ws", s.handleFRPCWS)
 
 	// Admin-facing read of a queued uplink command's status/result.
 	mux.HandleFunc("GET /api/v1/commands/{id}", s.handleGetCommand)

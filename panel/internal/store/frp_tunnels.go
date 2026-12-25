@@ -181,6 +181,19 @@ func (s *Store) MarkStaleFRPClientsOffline(cutoffUnix int64) (int64, error) {
 	return res.RowsAffected()
 }
 
+func (s *Store) MarkFRPClientOffline(id string) error {
+	_, err := s.db.Exec(`
+		UPDATE frp_clients
+		SET status = 'offline'
+		WHERE id = ? AND status = 'online'`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("标记 FRP 客户端离线失败：%w", err)
+	}
+	return nil
+}
+
 // --- FRP Tunnels ---
 
 const frpTunnelSelectSQL = `

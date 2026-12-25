@@ -72,19 +72,30 @@ func (s *Server) frpcWaitChannel(clientID string) <-chan struct{} {
 
 func (s *Server) notifyFRPCClient(clientID string) {
 	s.frpcNotifyMu.Lock()
-	defer s.frpcNotifyMu.Unlock()
 	if ch, ok := s.frpcWaiters[clientID]; ok {
 		close(ch)
 		delete(s.frpcWaiters, clientID)
+	}
+	sess := s.frpcSessions[clientID]
+	s.frpcNotifyMu.Unlock()
+	if sess != nil {
+		sess.triggerPush()
 	}
 }
 
 func (s *Server) notifyAllFRPCClients() {
 	s.frpcNotifyMu.Lock()
-	defer s.frpcNotifyMu.Unlock()
 	for id, ch := range s.frpcWaiters {
 		close(ch)
 		delete(s.frpcWaiters, id)
+	}
+	sessions := make([]*frpcWSSession, 0, len(s.frpcSessions))
+	for _, sess := range s.frpcSessions {
+		sessions = append(sessions, sess)
+	}
+	s.frpcNotifyMu.Unlock()
+	for _, sess := range sessions {
+		sess.triggerPush()
 	}
 }
 
@@ -990,36 +1001,12 @@ func (s *Server) handleFRPCReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	var req struct {
-		CollectedAtUnix   int64                       `json:"collected_at_unix"`
-		AppliedConfigHash string                      `json:"applied_config_hash"`
-		Version           string                      `json:"version"`
-		Hostname          string                      `json:"hostname"`
-		OS                string                      `json:"os"`
-		Arch              string                      `json:"arch"`
-		LastError         string                      `json:"last_error"`
-		Nodes             []store.FRPClientNodeStatus `json:"nodes"`
-	}
+	var req frpcReportPayload
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	now := time.Now().Unix()
-	if req.CollectedAtUnix <= 0 || req.CollectedAtUnix > now+frpcMaxClockSkew {
-		req.CollectedAtUnix = now
-	}
-	if err := s.Store.UpdateFRPClientReport(
-		client.ID,
-		strings.TrimSpace(req.Hostname),
-		strings.TrimSpace(req.OS),
-		strings.TrimSpace(req.Arch),
-		strings.TrimSpace(req.Version),
-		strings.TrimSpace(req.AppliedConfigHash),
-		strings.TrimSpace(req.LastError),
-		clientIP(r),
-		req.Nodes,
-		req.CollectedAtUnix,
-	); err != nil {
+	if err := s.applyFRPCReport(client.ID, req, clientIP(r)); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

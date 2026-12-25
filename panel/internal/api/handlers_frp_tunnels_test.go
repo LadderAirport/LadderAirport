@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/ladderairport/panel/internal/api"
 	"github.com/ladderairport/panel/internal/store"
 )
@@ -233,4 +236,126 @@ func TestFRPTunnelsClientPullReportAndObservations(t *testing.T) {
 	if len(cfg2.Nodes) != 1 || len(cfg2.Nodes[0].Tunnels) != 1 || cfg2.Nodes[0].Tunnels[0].Name != "ssh-nas" {
 		t.Fatalf("expected HTTP tunnel to be omitted when node vhost_http_port is cleared, got %+v", cfg2)
 	}
+}
+
+func TestFRPCWebSocketPushReportAndImmediateOffline(t *testing.T) {
+	live := &frpsMockLive{mockLive: &mockLive{pingOK: true}, state: "stopped"}
+	ts, adminClient, st := newTestServer(t, nil, func(context.Context, store.Node, string) (api.NodeLive, error) {
+		return live, nil
+	})
+	resp := login(t, adminClient, ts.URL, "admin")
+	resp.Body.Close()
+
+	node := &store.Node{
+		Name: "ws-edge", Address: "198.51.100.20", GRPCPort: 50051,
+		Status: "online", Capabilities: []string{"frps-v1", "frps-mappings-v1"},
+	}
+	if err := st.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	frpsResp, _ := doJSON(t, adminClient, http.MethodPut, ts.URL+"/api/v1/nodes/"+node.ID+"/frps", map[string]any{
+		"enabled": true, "bind_addr": "0.0.0.0", "bind_port": 7000, "proxy_bind_addr": "0.0.0.0",
+		"allow_ports": []map[string]int{{"start": 20000, "end": 20050}}, "auth_token": "ws-frps-tok", "tls_force": true,
+	})
+	if frpsResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT frps status = %d", frpsResp.StatusCode)
+	}
+
+	cResp, cPayload := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/v1/frp/clients", map[string]any{
+		"name": "ws-client", "enabled": true,
+	})
+	if cResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST frp/clients status = %d", cResp.StatusCode)
+	}
+	clientToken := cPayload["generated_token"].(string)
+	clientID := cPayload["client"].(map[string]any)["id"].(string)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/frpc/ws"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{"ladder-frpc.v1"},
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + clientToken}},
+	})
+	if err != nil {
+		t.Fatalf("websocket.Dial error: %v", err)
+	}
+
+	// 1. Receive initial empty config frame.
+	_, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("initial Read error: %v", err)
+	}
+	var env1 struct {
+		Type   string `json:"type"`
+		Config struct {
+			ConfigHash string `json:"config_hash"`
+			Nodes      []any  `json:"nodes"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &env1); err != nil || env1.Type != "config" || len(env1.Config.Nodes) != 0 {
+		t.Fatalf("unexpected initial frame: %s (%v)", string(raw), err)
+	}
+
+	// 2. Send report frame over WS -> client becomes online.
+	repRaw, _ := json.Marshal(map[string]any{
+		"type": "report",
+		"report": map[string]any{
+			"applied_config_hash": env1.Config.ConfigHash,
+			"hostname":            "ws-host",
+			"os":                  "darwin",
+			"arch":                "arm64",
+			"version":             "frp-0.69.0",
+		},
+	})
+	if err := conn.Write(ctx, websocket.MessageText, repRaw); err != nil {
+		t.Fatalf("Write report error: %v", err)
+	}
+
+	// 3. Create tunnel on Panel -> must push updated config frame immediately over WS.
+	tResp, _ := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/v1/frp/tunnels", map[string]any{
+		"node_id": node.ID, "client_id": clientID, "name": "ws-ssh",
+		"type": "tcp", "local_ip": "127.0.0.1", "local_port": 22, "remote_port": 20022, "enabled": true,
+	})
+	if tResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST tunnel status = %d", tResp.StatusCode)
+	}
+	_, raw2, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("push Read error: %v", err)
+	}
+	var env2 struct {
+		Type   string `json:"type"`
+		Config struct {
+			ConfigHash string `json:"config_hash"`
+			Nodes      []struct {
+				Tunnels []struct {
+					Name string `json:"name"`
+				} `json:"tunnels"`
+			} `json:"nodes"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(raw2, &env2); err != nil || env2.Type != "config" || len(env2.Config.Nodes) != 1 || env2.Config.Nodes[0].Tunnels[0].Name != "ws-ssh" {
+		t.Fatalf("unexpected pushed frame: %s (%v)", string(raw2), err)
+	}
+
+	// Verify client is online before close.
+	cOnline, err := st.GetFRPClient(clientID)
+	if err != nil || cOnline.Status != "online" || cOnline.Hostname != "ws-host" {
+		t.Fatalf("expected online client after WS report, got %+v (%v)", cOnline, err)
+	}
+
+	// 4. Close WS -> Panel marks client offline immediately.
+	_ = conn.Close(websocket.StatusNormalClosure, "bye")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cAfter, err := st.GetFRPClient(clientID)
+		if err == nil && cAfter.Status == "offline" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	cAfter, _ := st.GetFRPClient(clientID)
+	t.Fatalf("expected client to be marked offline immediately after WS close, got %+v", cAfter)
 }
