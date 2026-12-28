@@ -735,6 +735,7 @@ type FRPClient struct {
 	OS                 string                `json:"os"`
 	Arch               string                `json:"arch"`
 	Version            string                `json:"version"`
+	FRPVersion         string                `json:"frp_version"`
 	AppliedConfigHash  string                `json:"applied_config_hash"`
 	ExpectedConfigHash string                `json:"expected_config_hash,omitempty"`
 	LastError          string                `json:"last_error"`

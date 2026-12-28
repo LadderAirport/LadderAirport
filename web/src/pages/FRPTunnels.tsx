@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Activity,
+  ArrowUpCircle,
   Copy,
   Edit,
   KeyRound,
@@ -32,6 +33,7 @@ import {
   createFRPTunnel,
   deleteFRPClient,
   deleteFRPTunnel,
+  getFRPLatestRelease,
   getFRPObservations,
   getSettings,
   listFRPClients,
@@ -42,6 +44,8 @@ import {
   toggleFRPTunnel,
   updateFRPClient,
   updateFRPTunnel,
+  upgradeFRPClient,
+  type FRPLatestRelease,
   type FRPNodeSummary,
   type FRPObservations,
   type ManagedFRPClient,
@@ -171,6 +175,14 @@ export default function FRPTunnels() {
     token: string
     rotating?: boolean
   } | null>(null)
+  const [latestRelease, setLatestRelease] = useState<FRPLatestRelease | null>(null)
+  const [upgradeDialog, setUpgradeDialog] = useState<{
+    client: ManagedFRPClient
+    version: string
+    download_url: string
+    sha256: string
+    busy: boolean
+  } | null>(null)
 
   const [tunnelEditor, setTunnelEditor] = useState<TunnelEditor | null>(null)
   const [tunnelSaving, setTunnelSaving] = useState(false)
@@ -226,16 +238,18 @@ export default function FRPTunnels() {
     setLoading(true)
     setLoadError('')
     try {
-      const [ns, cs, ts, st] = await Promise.all([
+      const [ns, cs, ts, st, rel] = await Promise.all([
         listFRPNodes(),
         listFRPClients(),
         listFRPTunnels(),
         getSettings(),
+        getFRPLatestRelease().catch(() => null),
       ])
       setNodes(ns ?? [])
       setClients(cs ?? [])
       setTunnels(ts ?? [])
       setPublicBaseURL(st.public_base_url || '')
+      if (rel) setLatestRelease(rel)
     } catch (err) {
       setLoadError(errorText(err, '加载 FRP 数据失败'))
     } finally {
@@ -311,6 +325,25 @@ export default function FRPTunnels() {
     } catch (err) {
       setTokenDialog({ ...tokenDialog, rotating: false })
       toast.error(errorText(err, '轮换令牌失败'))
+    }
+  }
+
+  async function submitUpgrade() {
+    if (!upgradeDialog || upgradeDialog.busy) return
+    const target = upgradeDialog
+    setUpgradeDialog({ ...target, busy: true })
+    try {
+      const res = await upgradeFRPClient(target.client.id, {
+        version: target.version.trim() || 'latest',
+        download_url: target.download_url.trim() || undefined,
+        sha256: target.sha256.trim() || undefined,
+      })
+      toast.success(res.message || `已向客户端下发升级至 ${res.version}，请稍候刷新查看新版本`)
+      setUpgradeDialog(null)
+      window.setTimeout(() => void loadAll(), 3000)
+    } catch (err) {
+      setUpgradeDialog({ ...target, busy: false })
+      toast.error(errorText(err, '远程升级失败'))
     }
   }
 
@@ -696,7 +729,19 @@ export default function FRPTunnels() {
                         </td>
                         <td className="px-4 py-3 text-xs text-muted-foreground">
                           {c.os ? `${c.os}/${c.arch}` : '-'}
-                          {c.version && <div>{c.version}</div>}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{c.version || '-'}</span>
+                            {c.frp_version && (
+                              <span className="text-[11px] opacity-75">frp {c.frp_version}</span>
+                            )}
+                            {latestRelease?.version &&
+                              c.version &&
+                              c.version !== latestRelease.version && (
+                                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                                  最新 {latestRelease.version}
+                                </Badge>
+                              )}
+                          </div>
                         </td>
                         <td className="px-4 py-3">{c.tunnel_count}</td>
                         <td className="px-4 py-3 text-xs text-muted-foreground">
@@ -710,6 +755,24 @@ export default function FRPTunnels() {
                           >
                             <KeyRound className="h-3.5 w-3.5 mr-1" />
                             启动命令
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={c.status !== 'online'}
+                            title={c.status !== 'online' ? '仅在线客户端支持远程平滑升级' : '远程平滑升级客户端'}
+                            onClick={() =>
+                              setUpgradeDialog({
+                                client: c,
+                                version: latestRelease?.version || 'latest',
+                                download_url: '',
+                                sha256: '',
+                                busy: false,
+                              })
+                            }
+                          >
+                            <ArrowUpCircle className="h-3.5 w-3.5 mr-1" />
+                            升级
                           </Button>
                           <Button
                             variant="ghost"
@@ -961,6 +1024,78 @@ export default function FRPTunnels() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Client remote smooth upgrade dialog */}
+      <Dialog
+        open={Boolean(upgradeDialog)}
+        onOpenChange={(open) => !open && !upgradeDialog?.busy && setUpgradeDialog(null)}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>远程平滑升级「{upgradeDialog?.client.name}」</DialogTitle>
+          </DialogHeader>
+          {upgradeDialog && (
+            <div className="space-y-4 text-sm">
+              <p className="text-xs text-muted-foreground">
+                客户端将在现有隧道持续运行期间后台下载新包、校验 SHA-256 并执行自检，校验通过后自动释放连接并原地切换重启（闪断通常 &lt; 1 秒）。
+              </p>
+              <div className="space-y-1.5">
+                <Label>目标版本标签（默认拉取最新 Release）</Label>
+                <Input
+                  value={upgradeDialog.version}
+                  disabled={upgradeDialog.busy}
+                  onChange={(e) =>
+                    setUpgradeDialog({ ...upgradeDialog, version: e.target.value })
+                  }
+                  placeholder="latest 或 v0.3.0"
+                />
+                {latestRelease?.version && (
+                  <p className="text-xs text-muted-foreground">
+                    当前版本：{upgradeDialog.client.version || '未知'} · 最新版本：{latestRelease.version}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label>自定义下载地址（可选，如内网镜像）</Label>
+                <Input
+                  value={upgradeDialog.download_url}
+                  disabled={upgradeDialog.busy}
+                  onChange={(e) =>
+                    setUpgradeDialog({ ...upgradeDialog, download_url: e.target.value })
+                  }
+                  placeholder="留空则从 GitHub Release 下载"
+                />
+              </div>
+              {upgradeDialog.download_url.trim() !== '' && (
+                <div className="space-y-1.5">
+                  <Label>SHA-256 校验值（自定义下载地址必填）</Label>
+                  <Input
+                    value={upgradeDialog.sha256}
+                    disabled={upgradeDialog.busy}
+                    onChange={(e) =>
+                      setUpgradeDialog({ ...upgradeDialog, sha256: e.target.value })
+                    }
+                    className="font-mono text-xs"
+                    placeholder="64 位十六进制 SHA-256"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={Boolean(upgradeDialog?.busy)}
+              onClick={() => setUpgradeDialog(null)}
+            >
+              取消
+            </Button>
+            <Button loading={Boolean(upgradeDialog?.busy)} onClick={() => void submitUpgrade()}>
+              开始平滑升级
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

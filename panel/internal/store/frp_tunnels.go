@@ -10,7 +10,7 @@ import (
 
 const frpClientSelectSQL = `
 	SELECT c.id, c.name, c.note, c.token_ciphertext, c.token_hash,
-	       c.enabled, c.status, c.hostname, c.os, c.arch, c.version,
+	       c.enabled, c.status, c.hostname, c.os, c.arch, c.version, c.frp_version,
 	       c.applied_config_hash, c.last_error, c.last_seen_unix, c.last_ip,
 	       c.node_statuses_json, c.created_at_unix, c.updated_at_unix,
 	       (SELECT COUNT(*) FROM frp_tunnels t WHERE t.client_id = c.id) AS tunnel_count
@@ -22,7 +22,7 @@ func scanFRPClient(row interface{ Scan(...any) error }) (*FRPClient, error) {
 	var statusesJSON string
 	if err := row.Scan(
 		&c.ID, &c.Name, &c.Note, &c.TokenCiphertext, &c.TokenHash,
-		&enabled, &c.Status, &c.Hostname, &c.OS, &c.Arch, &c.Version,
+		&enabled, &c.Status, &c.Hostname, &c.OS, &c.Arch, &c.Version, &c.FRPVersion,
 		&c.AppliedConfigHash, &c.LastError, &c.LastSeenUnix, &c.LastIP,
 		&statusesJSON, &c.CreatedAtUnix, &c.UpdatedAtUnix, &c.TunnelCount,
 	); err != nil {
@@ -144,7 +144,7 @@ func (s *Store) ListFRPClients() ([]*FRPClient, error) {
 }
 
 func (s *Store) UpdateFRPClientReport(
-	id, hostname, osName, arch, version, appliedHash, lastError, lastIP string,
+	id, hostname, osName, arch, version, frpVersion, appliedHash, lastError, lastIP string,
 	nodeStatuses []FRPClientNodeStatus,
 	collectedAtUnix int64,
 ) error {
@@ -154,11 +154,11 @@ func (s *Store) UpdateFRPClientReport(
 	}
 	_, err = s.db.Exec(`
 		UPDATE frp_clients
-		SET status = 'online', hostname = ?, os = ?, arch = ?, version = ?,
+		SET status = 'online', hostname = ?, os = ?, arch = ?, version = ?, frp_version = ?,
 		    applied_config_hash = ?, last_error = ?, last_seen_unix = ?,
 		    last_ip = ?, node_statuses_json = ?
 		WHERE id = ? AND last_seen_unix <= ?`,
-		hostname, osName, arch, version,
+		hostname, osName, arch, version, frpVersion,
 		appliedHash, lastError, collectedAtUnix,
 		lastIP, statusesJSON, id, collectedAtUnix,
 	)

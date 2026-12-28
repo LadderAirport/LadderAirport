@@ -700,6 +700,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE external_sources ADD COLUMN traffic_total_bytes INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE external_sources ADD COLUMN traffic_used_bytes INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE external_sources ADD COLUMN traffic_manual INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE frp_clients ADD COLUMN frp_version TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, stmt := range alters {
 		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on existing DBs

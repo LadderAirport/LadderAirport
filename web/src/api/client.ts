@@ -1597,6 +1597,7 @@ export interface ManagedFRPClient {
   os: string
   arch: string
   version: string
+  frp_version?: string
   applied_config_hash: string
   expected_config_hash?: string
   last_error: string
@@ -1744,4 +1745,30 @@ export function deleteFRPTunnel(id: string): Promise<{ ok: boolean }> {
 
 export function getFRPObservations(): Promise<FRPObservations> {
   return request('GET', '/frp/observations')
+}
+
+export interface FRPLatestRelease {
+  repo: string
+  version: string
+  html_url: string
+  error?: string
+}
+
+export interface UpgradeFRPClientResponse {
+  ok: boolean
+  status: string
+  version: string
+  previous_version?: string
+  message: string
+}
+
+export function getFRPLatestRelease(): Promise<FRPLatestRelease> {
+  return request('GET', '/frp/latest-release')
+}
+
+export function upgradeFRPClient(
+  id: string,
+  body?: { version?: string; repo?: string; download_url?: string; sha256?: string },
+): Promise<UpgradeFRPClientResponse> {
+  return request('POST', `/frp/clients/${id}/upgrade`, body ?? {})
 }

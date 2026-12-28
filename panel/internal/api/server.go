@@ -96,6 +96,9 @@ type Server struct {
 	frpcWaiters  map[string]chan struct{}
 	frpcSessions map[string]*frpcWSSession
 
+	frpcLatestMu sync.Mutex
+	frpcLatest   *frpcLatestReleaseCache
+
 	// Uplink holds live Agent↔Panel WebSocket connections. When a node has a
 	// live socket here, real-time operations (probe/logs/protocol certs/DNS
 	// probe/FRPS/…) run over it with full gRPC parity; the HTTP report +
@@ -309,6 +312,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/frp/clients/{id}", s.handleDeleteFRPClient)
 	mux.HandleFunc("POST /api/v1/frp/clients/{id}/token/reveal", s.handleRevealFRPClientToken)
 	mux.HandleFunc("POST /api/v1/frp/clients/{id}/token/rotate", s.handleRotateFRPClientToken)
+	mux.HandleFunc("POST /api/v1/frp/clients/{id}/upgrade", s.handleUpgradeFRPClient)
+	mux.HandleFunc("GET /api/v1/frp/latest-release", s.handleGetFRPLatestRelease)
 	mux.HandleFunc("GET /api/v1/frp/tunnels", s.handleListFRPTunnels)
 	mux.HandleFunc("POST /api/v1/frp/tunnels", s.handleCreateFRPTunnel)
 	mux.HandleFunc("PUT /api/v1/frp/tunnels/{id}", s.handleUpdateFRPTunnel)

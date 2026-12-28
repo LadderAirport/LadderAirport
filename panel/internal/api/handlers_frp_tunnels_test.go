@@ -346,6 +346,50 @@ func TestFRPCWebSocketPushReportAndImmediateOffline(t *testing.T) {
 		t.Fatalf("expected online client after WS report, got %+v (%v)", cOnline, err)
 	}
 
+	// 3.5 Send remote upgrade command from Panel over WS and verify client handshake.
+	upgradeDone := make(chan struct{})
+	var upgStatus int
+	var upgPayload map[string]any
+	go func() {
+		defer close(upgradeDone)
+		r, p := doJSON(t, adminClient, http.MethodPost, ts.URL+"/api/v1/frp/clients/"+clientID+"/upgrade", map[string]any{
+			"version": "v0.3.0",
+		})
+		upgStatus = r.StatusCode
+		upgPayload = p
+	}()
+	_, upgRaw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("upgrade frame Read error: %v", err)
+	}
+	var upgEnv struct {
+		Type    string `json:"type"`
+		Upgrade struct {
+			RequestID string `json:"request_id"`
+			Version   string `json:"version"`
+		} `json:"upgrade"`
+	}
+	if err := json.Unmarshal(upgRaw, &upgEnv); err != nil || upgEnv.Type != "upgrade" || upgEnv.Upgrade.Version != "v0.3.0" {
+		t.Fatalf("unexpected upgrade frame: %s (%v)", string(upgRaw), err)
+	}
+	resRaw, _ := json.Marshal(map[string]any{
+		"type": "upgrade_result",
+		"upgrade_result": map[string]any{
+			"request_id":       upgEnv.Upgrade.RequestID,
+			"status":           "applying",
+			"version":          "v0.3.0",
+			"previous_version": "v0.2.0",
+			"message":          "正在重启切换",
+		},
+	})
+	if err := conn.Write(ctx, websocket.MessageText, resRaw); err != nil {
+		t.Fatalf("Write upgrade_result error: %v", err)
+	}
+	<-upgradeDone
+	if upgStatus != http.StatusOK || upgPayload["ok"] != true || upgPayload["version"] != "v0.3.0" {
+		t.Fatalf("unexpected upgrade HTTP response: status=%d payload=%#v", upgStatus, upgPayload)
+	}
+
 	// 4. Close WS -> Panel marks client offline immediately.
 	_ = conn.Close(websocket.StatusNormalClosure, "bye")
 	deadline := time.Now().Add(3 * time.Second)
