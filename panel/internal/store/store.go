@@ -531,6 +531,10 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_route_plan_rules_chain
 			ON route_plan_rules(target_chain_id)`,
+		`CREATE TABLE IF NOT EXISTS store_migrations (
+			name TEXT PRIMARY KEY,
+			applied_at_unix INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS node_metrics_history (
 			node_id TEXT NOT NULL,
 			collected_at_unix INTEGER NOT NULL,
@@ -727,6 +731,9 @@ func (s *Store) migrate() error {
 		}
 	}
 	if err := s.migrateClientSideChains(); err != nil {
+		return err
+	}
+	if err := s.migrateRoutePlanOwnership(); err != nil {
 		return err
 	}
 	// v0.10.0 stored the provider zone in each managed domain and exposed a

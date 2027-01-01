@@ -79,8 +79,8 @@ type Node struct {
 	// ClientVersion is the outer wrapper (APK versionName, OpenWrt package).
 	ClientVersion string `json:"client_version"`
 	// LuciVersion is the OpenWrt LuCI package version when the node reported one.
-	LuciVersion    string   `json:"luci_version"`
-	Capabilities   []string `json:"capabilities"`
+	LuciVersion         string   `json:"luci_version"`
+	Capabilities        []string `json:"capabilities"`
 	Connections         int64    `json:"connections"`
 	UplinkBytes         int64    `json:"uplink_bytes"`
 	DownlinkBytes       int64    `json:"downlink_bytes"`
@@ -97,7 +97,7 @@ type Node struct {
 	SysMetricsAtUnix    int64    `json:"sys_metrics_at_unix"`
 	ReportLastSeenUnix  int64    `json:"report_last_seen_unix"`
 	LastError           string   `json:"last_error,omitempty"`
-	InboundCount   int      `json:"inbound_count,omitempty"` // filled by overview, not persisted
+	InboundCount        int      `json:"inbound_count,omitempty"` // filled by overview, not persisted
 	// UplinkWSConnected reports whether an uplink node currently holds a live
 	// WebSocket control channel. It is computed by the API from the uplink Hub
 	// at read time (not persisted) and only set for uplink nodes; nil means
@@ -117,20 +117,20 @@ type FRPServerPortRange struct {
 // runtime state observed from the Agent. The authentication token is always
 // encrypted at rest and never serialized by the HTTP API.
 type FRPServerConfig struct {
-	NodeID              string               `json:"node_id"`
-	Enabled             bool                 `json:"enabled"`
-	BindAddr            string               `json:"bind_addr"`
-	BindPort            int                  `json:"bind_port"`
-	ProxyBindAddr       string               `json:"proxy_bind_addr"`
-	AllowPorts          []FRPServerPortRange `json:"allow_ports"`
-	AuthTokenCiphertext string               `json:"-"`
-	HasAuthToken        bool                 `json:"has_auth_token"`
-	TLSForce            bool                 `json:"tls_force"`
-	MaxPortsPerClient   int64                `json:"max_ports_per_client"`
-	VhostHTTPPort         int                `json:"vhost_http_port"`
-	VhostHTTPSPort        int                `json:"vhost_https_port"`
-	TCPMuxHTTPConnectPort int                `json:"tcpmux_httpconnect_port"`
-	SubdomainHost         string             `json:"subdomain_host"`
+	NodeID                string               `json:"node_id"`
+	Enabled               bool                 `json:"enabled"`
+	BindAddr              string               `json:"bind_addr"`
+	BindPort              int                  `json:"bind_port"`
+	ProxyBindAddr         string               `json:"proxy_bind_addr"`
+	AllowPorts            []FRPServerPortRange `json:"allow_ports"`
+	AuthTokenCiphertext   string               `json:"-"`
+	HasAuthToken          bool                 `json:"has_auth_token"`
+	TLSForce              bool                 `json:"tls_force"`
+	MaxPortsPerClient     int64                `json:"max_ports_per_client"`
+	VhostHTTPPort         int                  `json:"vhost_http_port"`
+	VhostHTTPSPort        int                  `json:"vhost_https_port"`
+	TCPMuxHTTPConnectPort int                  `json:"tcpmux_httpconnect_port"`
+	SubdomainHost         string               `json:"subdomain_host"`
 	// ManagedDomainID optionally binds a managed domain as the frpc-facing
 	// server address. Display only — the agent-side FRPS bind config is unchanged.
 	ManagedDomainID string `json:"managed_domain_id,omitempty"`
@@ -276,8 +276,8 @@ type NodeInboundAttachment struct {
 	// PublicPort is the external NAT-mapped port clients dial.
 	// 0 means use inbound listen port (params.port), then node port_mappings if any.
 	PublicPort int    `json:"public_port"`
-	FRPEnabled      bool   `json:"frp_enabled"`
-	FRPCConfig      string `json:"frpc_config"`
+	FRPEnabled bool   `json:"frp_enabled"`
+	FRPCConfig string `json:"frpc_config"`
 	// EgressInterface overrides node.egress_interface for traffic arriving on this inbound.
 	EgressInterface string `json:"egress_interface"`
 }
@@ -296,9 +296,9 @@ func (a NodeInboundAttachment) EffectiveInbound() InboundConfig {
 
 // NodeInboundBinding is the write payload for attaching an inbound with NAT overrides.
 type NodeInboundBinding struct {
-	InboundID     string `json:"inbound_id"`
-	PublicAddress string `json:"public_address"`
-	PublicPort    int    `json:"public_port"`
+	InboundID       string `json:"inbound_id"`
+	PublicAddress   string `json:"public_address"`
+	PublicPort      int    `json:"public_port"`
 	FRPEnabled      bool   `json:"frp_enabled"`
 	FRPCConfig      string `json:"frpc_config"`
 	EgressInterface string `json:"egress_interface"`
@@ -417,12 +417,13 @@ type Subscription struct {
 	InboundIDs         []string                  `json:"inbound_ids"`      // legacy inbound-only selection
 	NodeInbounds       []SubscriptionNodeInbound `json:"node_inbounds"`    // selected (node_id, inbound_id) pairs when IncludeAllInbounds is false
 	IncludeAllInbounds bool                      `json:"include_all_inbounds"`
-	IncludeStandalone  bool     `json:"include_standalone"`
-	ChainIDs           []string `json:"chain_ids"`
-	IncludeAllChains   bool     `json:"include_all_chains"`
-	// RoutePlanID binds a subscription-scope route plan whose rules are
-	// injected into rendered client configs. Empty means no plan.
-	RoutePlanID string `json:"route_plan_id"`
+	IncludeStandalone  bool                      `json:"include_standalone"`
+	ChainIDs           []string                  `json:"chain_ids"`
+	IncludeAllChains   bool                      `json:"include_all_chains"`
+	// RoutePlanID is the legacy plan binding. Subscription-scope plans now
+	// apply to the subscription that owns them; migrateRoutePlanOwnership
+	// clears this column and nothing reads it for rendering.
+	RoutePlanID string `json:"-"`
 	Enabled     bool   `json:"enabled"`
 	// Disabled is the kill switch for the public link: /sub/{token} answers
 	// 404 while disabled, as if the subscription did not exist.
@@ -459,7 +460,8 @@ type NodeAdmission struct {
 
 // RoutePlan scopes an ordered rule set: "global" plans are pushed into every
 // node's sing-box route rules; "subscription" plans are injected into the
-// rendered client config of the bound subscription.
+// rendered client config of the subscription that owns them
+// (SubscriptionID).
 type RoutePlan struct {
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
@@ -480,7 +482,9 @@ type RoutePlanRule struct {
 	MatchType  string `json:"match_type"` // domain|domain_suffix|domain_keyword|ip_cidr|process_name
 	MatchValue string `json:"match_value"`
 	Action     string `json:"action"` // proxy|direct|block
-	// TargetChainID is the proxy chain for action=proxy; empty otherwise.
+	// TargetChainID is the proxy chain for action=proxy in global plans;
+	// empty otherwise. In subscription plans proxy means the client's node
+	// selector group, so no chain is stored.
 	TargetChainID string `json:"target_chain_id"`
 	Enabled       bool   `json:"enabled"`
 }

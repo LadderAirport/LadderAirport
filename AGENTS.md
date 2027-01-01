@@ -101,7 +101,7 @@ cd web && npm test && npm run typecheck   # 前端测试和类型检查
 - `docs/management-pki.md`：管理面 PKI 与 mTLS
 - `docs/proxy-chains.md`：代理链（客户端组合）
 - `docs/proxy-users.md`：用户与协议准入
-- `docs/route-plans.md`：路由计划
+- `docs/route-plans.md`：路由规则
 - `docs/node-dns.md`：节点 DNS
 - `docs/dns-acme.md`：DNS 自动解析与 ACME 证书
 - `docs/embedded-frps.md`：内嵌 FRPS

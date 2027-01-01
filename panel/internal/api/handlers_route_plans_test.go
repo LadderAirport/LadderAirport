@@ -199,19 +199,24 @@ func TestRoutePlanAPIValidation(t *testing.T) {
 	}
 }
 
-func TestRoutePlanSubscriptionBinding(t *testing.T) {
+func TestRoutePlanSubscriptionOwnership(t *testing.T) {
 	ts, client, st := newTestServer(t, nil, nil)
 	resp := login(t, client, ts.URL, "admin")
 	resp.Body.Close()
 
 	sub := &store.Subscription{Name: "bind-sub", Token: "bind-token", Enabled: true}
-	if err := st.CreateSubscription(sub); err != nil {
-		t.Fatal(err)
+	other := &store.Subscription{Name: "other-sub", Token: "other-token", Enabled: true}
+	for _, s := range []*store.Subscription{sub, other} {
+		if err := st.CreateSubscription(s); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// proxy needs no chain in subscription scope; a chain sent anyway is dropped.
 	response, payload := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/route-plans", map[string]any{
 		"name": "个人计划", "scope": "subscription", "subscription_id": sub.ID,
 		"rules": []map[string]any{
-			{"match_type": "process_name", "match_value": "telegram", "action": "direct"},
+			{"match_type": "process_name", "match_value": "telegram", "action": "proxy"},
+			{"match_type": "domain", "match_value": "a.example", "action": "proxy", "target_chain_id": "ignored"},
 		},
 	})
 	if response.StatusCode != http.StatusCreated {
@@ -221,39 +226,60 @@ func TestRoutePlanSubscriptionBinding(t *testing.T) {
 	if payload["subscription_id"] != sub.ID {
 		t.Fatalf("payload = %v", payload)
 	}
-
-	// Bind the plan to the subscription.
-	response, payload = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
-		map[string]any{"route_plan_id": planID})
-	if response.StatusCode != http.StatusOK || payload["route_plan_id"] != planID {
-		t.Fatalf("bind status = %d, payload = %v", response.StatusCode, payload)
+	for _, item := range payload["rules"].([]any) {
+		if rule := item.(map[string]any); rule["target_chain_id"] != "" {
+			t.Fatalf("subscription rule kept a chain: %v", rule)
+		}
+	}
+	owned, err := st.ListEnabledSubscriptionRoutePlans(sub.ID)
+	if err != nil || len(owned) != 1 || owned[0].ID != planID {
+		t.Fatalf("owned = %+v, err = %v", owned, err)
 	}
 
-	// Global plans cannot be bound.
+	// Move the plan to another subscription.
+	response, payload = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/route-plans/"+planID,
+		map[string]any{"subscription_id": other.ID})
+	if response.StatusCode != http.StatusOK || payload["subscription_id"] != other.ID {
+		t.Fatalf("move status = %d, payload = %v", response.StatusCode, payload)
+	}
+	if owned, _ := st.ListEnabledSubscriptionRoutePlans(sub.ID); len(owned) != 0 {
+		t.Fatalf("old owner still has plans: %+v", owned)
+	}
+	response, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/route-plans/"+planID,
+		map[string]any{"subscription_id": ""})
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("clear owner status = %d", response.StatusCode)
+	}
+
+	// Global plans still cannot own a subscription.
 	globalPlan := &store.RoutePlan{Name: "g", Scope: "global", Enabled: true}
 	if err := st.CreateRoutePlan(globalPlan); err != nil {
 		t.Fatal(err)
 	}
-	response, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
-		map[string]any{"route_plan_id": globalPlan.ID})
+	response, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/route-plans/"+globalPlan.ID,
+		map[string]any{"subscription_id": sub.ID})
 	if response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("bind-global status = %d", response.StatusCode)
-	}
-	// Dangling plan IDs are rejected.
-	response, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
-		map[string]any{"route_plan_id": "missing"})
-	if response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("bind-missing status = %d", response.StatusCode)
-	}
-	// Unbind.
-	response, payload = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
-		map[string]any{"route_plan_id": ""})
-	if response.StatusCode != http.StatusOK || payload["route_plan_id"] != "" {
-		t.Fatalf("unbind status = %d, payload = %v", response.StatusCode, payload)
+		t.Fatalf("global with subscription status = %d", response.StatusCode)
 	}
 
-	// Deleting the bound subscription cascades the plan.
-	if err := st.DeleteSubscription(sub.ID); err != nil {
+	// The removed subscription-side binding is refused with a pointer to the
+	// new place; an empty value is tolerated.
+	response, _ = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
+		map[string]any{"route_plan_id": planID})
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("legacy bind status = %d", response.StatusCode)
+	}
+	response, payload = doJSON(t, client, http.MethodPut, ts.URL+"/api/v1/subscriptions/"+sub.ID,
+		map[string]any{"route_plan_id": ""})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("empty legacy bind status = %d, payload = %v", response.StatusCode, payload)
+	}
+	if _, present := payload["route_plan_id"]; present {
+		t.Fatalf("route_plan_id still serialized: %v", payload)
+	}
+
+	// Deleting the owning subscription cascades the plan.
+	if err := st.DeleteSubscription(other.ID); err != nil {
 		t.Fatal(err)
 	}
 	response, _ = doJSON(t, client, http.MethodGet, ts.URL+"/api/v1/route-plans/"+planID, nil)
@@ -312,9 +338,20 @@ func TestSubscriptionPreviewIncludesPlanRules(t *testing.T) {
 	if err := st.CreateRoutePlan(plan); err != nil {
 		t.Fatal(err)
 	}
-	sub.RoutePlanID = plan.ID
-	if err := st.UpdateSubscription(sub); err != nil {
-		t.Fatal(err)
+	// A second owned plan is concatenated after the first; disabled plans
+	// and other subscriptions' plans stay out.
+	second := &store.RoutePlan{
+		Name: "preview-plan-2", Scope: "subscription", SubscriptionID: sub.ID, Enabled: true, SortOrder: 1,
+		Rules: []store.RoutePlanRule{{MatchType: "domain", MatchValue: "second.example", Action: "direct", Enabled: true}},
+	}
+	off := &store.RoutePlan{
+		Name: "preview-off", Scope: "subscription", SubscriptionID: sub.ID, Enabled: false,
+		Rules: []store.RoutePlanRule{{MatchType: "domain", MatchValue: "off.example", Action: "direct", Enabled: true}},
+	}
+	for _, p := range []*store.RoutePlan{second, off} {
+		if err := st.CreateRoutePlan(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	preview, err := client.Get(ts.URL + "/api/v1/subscriptions/" + sub.ID + "/preview?flag=clash")
@@ -333,6 +370,12 @@ func TestSubscriptionPreviewIncludesPlanRules(t *testing.T) {
 	if !strings.Contains(text, "PROCESS-NAME,telegram,") ||
 		!strings.Contains(text, "DOMAIN-SUFFIX,internal.example,REJECT") {
 		t.Fatalf("clash preview missing plan rules:\n%s", text)
+	}
+	if first, second := strings.Index(text, "internal.example"), strings.Index(text, "DOMAIN,second.example,DIRECT"); second < 0 || second < first {
+		t.Fatalf("second plan missing or out of order:\n%s", text)
+	}
+	if strings.Contains(text, "off.example") {
+		t.Fatalf("disabled plan rendered:\n%s", text)
 	}
 
 	preview2, err := client.Get(ts.URL + "/api/v1/subscriptions/" + sub.ID + "/preview?flag=singbox")

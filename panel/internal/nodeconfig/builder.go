@@ -247,13 +247,13 @@ func (b *Builder) globalRouteRules(nodeID string, chains []store.ProxyChain, bin
 				if !ok {
 					chain, found := findEnabledChain(chains, rule.TargetChainID)
 					if !found {
-						log.Printf("debug: 代理链 %s 未启用，跳过全局路由计划 %q 的规则（%s %s）",
+						log.Printf("debug: 代理链 %s 未启用，跳过全局路由规则 %q 的规则（%s %s）",
 							rule.TargetChainID, plan.Name, rule.MatchType, rule.MatchValue)
 						continue
 					}
 					composed, exit, err := b.composeChainFrom(chain, chainStartForNode(chain, nodeID), bindInterface)
 					if err != nil {
-						return nil, nil, fmt.Errorf("全局路由计划 %q：%w", plan.Name, err)
+						return nil, nil, fmt.Errorf("全局路由规则 %q：%w", plan.Name, err)
 					}
 					outbounds = append(outbounds, composed...)
 					tag = exit

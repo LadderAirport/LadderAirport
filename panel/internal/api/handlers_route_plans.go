@@ -73,7 +73,7 @@ func (s *Server) handleCreateRoutePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rules, err := s.validateRoutePlanRules(body.Rules)
+	rules, err := s.validateRoutePlanRules(plan.Scope, body.Rules)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -93,10 +93,12 @@ func (s *Server) handleCreateRoutePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateRoutePlanBody struct {
-	Name      *string             `json:"name"`
-	Enabled   *bool               `json:"enabled"`
-	SortOrder *int                `json:"sort_order"`
-	Rules     []routePlanRuleBody `json:"rules"`
+	Name *string `json:"name"`
+	// SubscriptionID moves a subscription-scope plan to another subscription.
+	SubscriptionID *string             `json:"subscription_id"`
+	Enabled        *bool               `json:"enabled"`
+	SortOrder      *int                `json:"sort_order"`
+	Rules          []routePlanRuleBody `json:"rules"`
 }
 
 func (s *Server) handleUpdateRoutePlan(w http.ResponseWriter, r *http.Request) {
@@ -124,16 +126,19 @@ func (s *Server) handleUpdateRoutePlan(w http.ResponseWriter, r *http.Request) {
 	if body.SortOrder != nil {
 		updated.SortOrder = *body.SortOrder
 	}
-	// Scope and subscription binding are immutable after creation.
+	// Scope is immutable; a subscription-scope plan may move to another
+	// subscription (validated below, global plans reject any subscription).
 	updated.Scope = existing.Scope
-	updated.SubscriptionID = existing.SubscriptionID
+	if body.SubscriptionID != nil {
+		updated.SubscriptionID = strings.TrimSpace(*body.SubscriptionID)
+	}
 	if err := s.validateRoutePlanScalars(&updated); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var rules []store.RoutePlanRule
 	if body.Rules != nil {
-		rules, err = s.validateRoutePlanRules(body.Rules)
+		rules, err = s.validateRoutePlanRules(updated.Scope, body.Rules)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -184,11 +189,11 @@ func (s *Server) validateRoutePlanScalars(plan *store.RoutePlan) error {
 	switch plan.Scope {
 	case "global":
 		if plan.SubscriptionID != "" {
-			return fmt.Errorf("全局路由计划不能绑定订阅")
+			return fmt.Errorf("全局路由规则不能绑定订阅")
 		}
 	case "subscription":
 		if plan.SubscriptionID == "" {
-			return fmt.Errorf("订阅级路由计划必须提供 subscription_id")
+			return fmt.Errorf("订阅级路由规则必须选择生效订阅")
 		}
 		if _, err := s.Store.GetSubscription(plan.SubscriptionID); err != nil {
 			if isNotFound(err) {
@@ -204,7 +209,10 @@ func (s *Server) validateRoutePlanScalars(plan *store.RoutePlan) error {
 
 // validateRoutePlanRules validates request rules and normalizes them into
 // store rules (positions are assigned on insert, following array order).
-func (s *Server) validateRoutePlanRules(body []routePlanRuleBody) ([]store.RoutePlanRule, error) {
+// In global plans proxy routes through a chain the node composes locally; in
+// subscription plans it means the client's node selector, so any chain sent
+// is dropped.
+func (s *Server) validateRoutePlanRules(scope string, body []routePlanRuleBody) ([]store.RoutePlanRule, error) {
 	rules := make([]store.RoutePlanRule, 0, len(body))
 	for i, item := range body {
 		rule := store.RoutePlanRule{
@@ -232,9 +240,13 @@ func (s *Server) validateRoutePlanRules(body []routePlanRuleBody) ([]store.Route
 		}
 		switch rule.Action {
 		case "proxy":
+			if scope == "subscription" {
+				rule.TargetChainID = ""
+				break
+			}
 			chainID := strings.TrimSpace(item.TargetChainID)
 			if chainID == "" {
-				return nil, fmt.Errorf("第 %d 条规则（proxy）必须提供 target_chain_id", i+1)
+				return nil, fmt.Errorf("第 %d 条规则：全局路由规则的代理动作必须选择代理链", i+1)
 			}
 			chain, err := s.Store.GetProxyChain(chainID)
 			if err != nil {

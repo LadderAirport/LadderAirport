@@ -2,7 +2,7 @@
 
 节点 DNS 是这台节点上的 sing-box 用来解析两类名字的配置：
 
-- 全局路由计划在本机组合的代理链首跳主机名（只解析出站的 `server`，不把用户目标解析成 IP）
+- 全局路由规则在本机组合的代理链首跳主机名（只解析出站的 `server`，不把用户目标解析成 IP）
 - 路由最终落到本机 `direct` 时的用户目标
 
 组合出的链把域名原样交给上游，用户目标由链的出口节点用它自己的 DNS 解析。
@@ -62,15 +62,15 @@ URL 的主机是域名时，生成配置会给它加上 `domain_resolver`，策�
 
 读 `dns_json` 时，旧行 `{tag,type,server,server_port,path,server_name,enabled}` 会转成 `{name,url}`。名称用原来的 `name` 或 `tag`。URL 由类型、地址、端口、路径拼出来；旧行的 `server_name` 与 URL 主机不同时保留为行上的 `server_name`，生成配置时继续作为 SNI。`enabled: false` 的旧行丢弃，不再下发。服务器列表为空时只补回上面四台默认服务器，策略、嗅探、缓存等其他设置保持不变；只有完全空的配置才整体恢复默认值。下一次保存会把新的 `{name,url,server_name}` 写回数据库。
 
-缓存默认：`independent_cache`，容量 2048，`reverse_mapping` 开启，不禁用过期。地址策略默认 `prefer_ipv4`，用在路由计划的 `resolve` 动作上。ECS `client_subnet` 默认空；填了 IP 会存成 `/32` 或 `/128`，并写到 `dns.client_subnet`。
+缓存默认：`independent_cache`，容量 2048，`reverse_mapping` 开启，不禁用过期。地址策略默认 `prefer_ipv4`，用在路由规则的 `resolve` 动作上。ECS `client_subnet` 默认空；填了 IP 会存成 `/32` 或 `/128`，并写到 `dns.client_subnet`。
 
 ## 路由
 
 sing-box 不低于 1.12 时，节点配置还会：
 
-1. 入站嗅探内层 TLS / HTTP / QUIC（默认开，超时 300ms）。`sniff_override_destination` 默认开，把 IP 目标改成嗅探到的域名，域名路由计划才能命中。路由规则最前面还有一条 `action: sniff`。
+1. 入站嗅探内层 TLS / HTTP / QUIC（默认开，超时 300ms）。`sniff_override_destination` 默认开，把 IP 目标改成嗅探到的域名，域名路由规则才能命中。路由规则最前面还有一条 `action: sniff`。
 2. 域名、后缀、关键字规则。
-3. 计划里有 `ip_cidr` 时，在这些规则前插入 `action: resolve`，不指定 server。1.12 因此只查 `dns.final`；1.14 会走上面的故障转移规则。策略用节点上的地址策略。
+3. 路由规则里有 `ip_cidr` 条目时，在这些规则前插入 `action: resolve`，不指定 server。1.12 因此只查 `dns.final`；1.14 会走上面的故障转移规则。策略用节点上的地址策略。
 4. `direct` 出站不设 `domain_resolver`。用户目标由上一条 `resolve` 解析，不在 `direct` 上另做一次查找。
 5. 组合链的首跳出站设置 `domain_resolver`，server 为第一行 DNS，策略 `ipv4_only`。只解析首跳主机名，不把 DNS detour 进这条链；后续各跳经 `detour` 拨出，主机名交给上游。1.14 上这个查找不走故障转移规则。
 

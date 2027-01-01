@@ -193,42 +193,7 @@ func TestRoutePlanSubscriptionCascade(t *testing.T) {
 
 func TestRoutePlanRuleChainRestrict(t *testing.T) {
 	st := openRoutePlanTestStore(t)
-	nodeA := &Node{Name: "a", Address: "192.0.2.1", GRPCPort: 50051}
-	nodeB := &Node{Name: "b", Address: "192.0.2.2", GRPCPort: 50051}
-	if err := st.CreateNode(nodeA); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateNode(nodeB); err != nil {
-		t.Fatal(err)
-	}
-	inboundA := &InboundConfig{Name: "ia", Protocol: "shadowsocks", Enabled: true, Params: map[string]any{
-		"port": 11001, "method": "aes-128-gcm", "password": "pw-a",
-	}}
-	inboundB := &InboundConfig{Name: "ib", Protocol: "shadowsocks", Enabled: true, Params: map[string]any{
-		"port": 11002, "method": "aes-128-gcm", "password": "pw-b",
-	}}
-	if err := st.CreateInbound(inboundA); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CreateInbound(inboundB); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetNodeInbounds(nodeA.ID, []string{inboundA.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetNodeInbounds(nodeB.ID, []string{inboundB.ID}); err != nil {
-		t.Fatal(err)
-	}
-	chain := &ProxyChain{
-		Name: "chain-x",
-		Hops: []ProxyChainHop{
-			{NodeID: nodeA.ID, InboundID: inboundA.ID},
-			{NodeID: nodeB.ID, InboundID: inboundB.ID},
-		},
-	}
-	if err := st.CreateProxyChain(chain); err != nil {
-		t.Fatal(err)
-	}
+	chain := seedChain(t, st)
 	plan := &RoutePlan{
 		Name:  "via-chain",
 		Scope: "global",
@@ -284,4 +249,152 @@ func TestSubscriptionRoutePlanAndDisabledColumns(t *testing.T) {
 	if !reloaded.Disabled || reloaded.RoutePlanID != "plan-1" {
 		t.Fatalf("reloaded = %+v", reloaded)
 	}
+}
+
+func TestMigrateRoutePlanOwnership(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "panel.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string) *Subscription {
+		sub := &Subscription{Name: name, Token: "tok-" + name, Enabled: true}
+		if err := st.CreateSubscription(sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	a, b, c := mk("a"), mk("b"), mk("c")
+	chain := seedEnabledChain(t, st)
+	plan := func(name, owner string) *RoutePlan {
+		p := &RoutePlan{Name: name, Scope: "subscription", SubscriptionID: owner, Enabled: true,
+			Rules: []RoutePlanRule{{MatchType: "domain", MatchValue: name + ".example", Action: "proxy",
+				TargetChainID: chain.ID, Enabled: true}}}
+		if err := st.CreateRoutePlan(p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ownBound := plan("own", a.ID)    // bound by its owner a
+	moved := plan("moved", a.ID)     // bound by b and c, not by a
+	unbound := plan("unbound", a.ID) // bound by nobody
+	bind := func(sub *Subscription, planID string) {
+		if _, err := st.db.Exec(`UPDATE subscriptions SET route_plan_id = ? WHERE id = ?`, planID, sub.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind(a, ownBound.ID)
+	bind(b, moved.ID)
+	bind(c, moved.ID)
+	// Pretend the store predates the migration.
+	if _, err := st.db.Exec(`DELETE FROM store_migrations`); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	names := func(subID string) []string {
+		plans, err := st.ListEnabledSubscriptionRoutePlans(subID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, p := range plans {
+			out = append(out, p.Name)
+			for _, r := range p.Rules {
+				if r.TargetChainID != "" {
+					t.Fatalf("plan %s kept chain %s", p.Name, r.TargetChainID)
+				}
+			}
+		}
+		return out
+	}
+	if got := names(a.ID); len(got) != 1 || got[0] != "own" {
+		t.Fatalf("a plans = %v", got)
+	}
+	if got := names(b.ID); len(got) != 1 || got[0] != "moved" {
+		t.Fatalf("b plans = %v", got)
+	}
+	if got := names(c.ID); len(got) != 1 || got[0] != "moved · c" {
+		t.Fatalf("c plans = %v", got)
+	}
+	if p, err := st.GetRoutePlan(unbound.ID); err != nil || p.Enabled {
+		t.Fatalf("unbound plan = %+v, err = %v", p, err)
+	}
+	var bound int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM subscriptions WHERE route_plan_id != ''`).Scan(&bound); err != nil || bound != 0 {
+		t.Fatalf("legacy bindings left = %d, err = %v", bound, err)
+	}
+
+	// Runs once: re-enabling the unbound plan survives a reopen.
+	p, _ := st.GetRoutePlan(unbound.ID)
+	p.Enabled = true
+	if err := st.UpdateRoutePlan(p); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := st.GetRoutePlan(unbound.ID); !p.Enabled {
+		t.Fatal("migration ran twice")
+	}
+}
+
+// seedChain creates two nodes with one inbound each and a disabled chain
+// across them.
+func seedChain(t *testing.T, st *Store) *ProxyChain {
+	t.Helper()
+	nodeA := &Node{Name: "a", Address: "192.0.2.1", GRPCPort: 50051}
+	nodeB := &Node{Name: "b", Address: "192.0.2.2", GRPCPort: 50051}
+	if err := st.CreateNode(nodeA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateNode(nodeB); err != nil {
+		t.Fatal(err)
+	}
+	inboundA := &InboundConfig{Name: "ia", Protocol: "shadowsocks", Enabled: true, Params: map[string]any{
+		"port": 11001, "method": "aes-128-gcm", "password": "pw-a",
+	}}
+	inboundB := &InboundConfig{Name: "ib", Protocol: "shadowsocks", Enabled: true, Params: map[string]any{
+		"port": 11002, "method": "aes-128-gcm", "password": "pw-b",
+	}}
+	if err := st.CreateInbound(inboundA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateInbound(inboundB); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetNodeInbounds(nodeA.ID, []string{inboundA.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetNodeInbounds(nodeB.ID, []string{inboundB.ID}); err != nil {
+		t.Fatal(err)
+	}
+	chain := &ProxyChain{
+		Name: "chain-x",
+		Hops: []ProxyChainHop{
+			{NodeID: nodeA.ID, InboundID: inboundA.ID},
+			{NodeID: nodeB.ID, InboundID: inboundB.ID},
+		},
+	}
+	if err := st.CreateProxyChain(chain); err != nil {
+		t.Fatal(err)
+	}
+	return chain
+}
+
+func seedEnabledChain(t *testing.T, st *Store) *ProxyChain {
+	t.Helper()
+	chain := seedChain(t, st)
+	if err := st.SetProxyChainEnabled(chain.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	return chain
 }

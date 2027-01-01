@@ -109,22 +109,14 @@ func normalizeSubscriptionInboundIDs(ids []string) ([]string, error) {
 }
 
 // validateSubscriptionRoutePlan checks an optional route plan binding.
-func (s *Server) validateSubscriptionRoutePlan(planID string) (string, int, error) {
-	planID = strings.TrimSpace(planID)
-	if planID == "" {
-		return "", 0, nil
+// rejectLegacyRoutePlanBinding refuses the removed route_plan_id binding so
+// old clients get a clear error instead of a silently ignored field.
+// Subscription-scope plans apply to the subscription they belong to.
+func rejectLegacyRoutePlanBinding(planID string) error {
+	if strings.TrimSpace(planID) == "" {
+		return nil
 	}
-	plan, err := s.Store.GetRoutePlan(planID)
-	if err != nil {
-		if isNotFound(err) {
-			return "", http.StatusBadRequest, fmt.Errorf("路由计划不存在：%s", planID)
-		}
-		return "", http.StatusInternalServerError, err
-	}
-	if plan.Scope != "subscription" {
-		return "", http.StatusBadRequest, fmt.Errorf("只能绑定订阅级路由计划（scope=subscription）")
-	}
-	return planID, 0, nil
+	return fmt.Errorf("订阅不再单独绑定路由规则：请在路由规则中把生效订阅设为此订阅")
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +167,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	if body.IncludeAllChains != nil {
 		includeAllChains = *body.IncludeAllChains
 	}
-	routePlanID, status, err := s.validateSubscriptionRoutePlan(body.RoutePlanID)
-	if err != nil {
-		writeError(w, status, err.Error())
+	if err := rejectLegacyRoutePlanBinding(body.RoutePlanID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	userID, err := s.validateSubscriptionUser(body.UserID)
@@ -196,7 +187,6 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		IncludeStandalone:  includeStandalone,
 		ChainIDs:           body.ChainIDs,
 		IncludeAllChains:   includeAllChains,
-		RoutePlanID:        routePlanID,
 		Enabled:            enabled,
 	}
 	if err := s.Store.CreateSubscription(sub); err != nil {
@@ -307,12 +297,10 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		existing.Enabled = *body.Enabled
 	}
 	if body.RoutePlanID != nil {
-		planID, status, err := s.validateSubscriptionRoutePlan(*body.RoutePlanID)
-		if err != nil {
-			writeError(w, status, err.Error())
+		if err := rejectLegacyRoutePlanBinding(*body.RoutePlanID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		existing.RoutePlanID = planID
 	}
 	if body.UserID != nil {
 		userID, err := s.validateSubscriptionUser(*body.UserID)
@@ -627,14 +615,15 @@ func (s *Server) renderSubscription(ctx context.Context, sub *store.Subscription
 		return nil, "", fmt.Errorf("没有可用的代理端点，请检查节点地址、入站关联和外部源")
 	}
 
-	// Inject the bound subscription-scope route plan (dangling, disabled or
-	// non-subscription-scope bindings are ignored).
+	// Inject the enabled subscription-scope plans this subscription owns, in
+	// plan order (same concatenation as global plans on nodes).
+	plans, err := s.Store.ListEnabledSubscriptionRoutePlans(sub.ID)
+	if err != nil {
+		return nil, "", err
+	}
 	planRules := []store.RoutePlanRule{}
-	if sub.RoutePlanID != "" {
-		if plan, err := s.Store.GetRoutePlan(sub.RoutePlanID); err == nil &&
-			plan.Enabled && plan.Scope == "subscription" {
-			planRules = plan.Rules
-		}
+	for _, plan := range plans {
+		planRules = append(planRules, plan.Rules...)
 	}
 
 	switch format {

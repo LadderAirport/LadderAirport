@@ -100,7 +100,7 @@ func TestSubscriptionLegacyInboundIDsReplaceNodeInbounds(t *testing.T) {
 	}
 }
 
-func TestCreateSubscriptionKeepsRoutePlan(t *testing.T) {
+func TestCreateSubscriptionRejectsLegacyRoutePlan(t *testing.T) {
 	ts, client, st := newTestServer(t, nil, nil)
 	loginAdmin(t, client, ts.URL)
 
@@ -108,17 +108,17 @@ func TestCreateSubscriptionKeepsRoutePlan(t *testing.T) {
 	if err := st.CreateRoutePlan(plan); err != nil {
 		t.Fatal(err)
 	}
-	resp, created := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/subscriptions", map[string]any{
+	resp, body := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/subscriptions", map[string]any{
 		"name": "with-plan", "route_plan_id": plan.ID,
 	})
-	if resp.StatusCode != http.StatusCreated || created["route_plan_id"] != plan.ID {
-		t.Fatalf("create status=%d route_plan_id=%v", resp.StatusCode, created["route_plan_id"])
-	}
-	resp, body := doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/subscriptions", map[string]any{
-		"name": "bad-plan", "route_plan_id": "missing",
-	})
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("missing plan status=%d body=%v", resp.StatusCode, body)
+		t.Fatalf("legacy plan status=%d body=%v", resp.StatusCode, body)
+	}
+	resp, body = doJSON(t, client, http.MethodPost, ts.URL+"/api/v1/subscriptions", map[string]any{
+		"name": "no-plan", "route_plan_id": "",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("empty plan status=%d body=%v", resp.StatusCode, body)
 	}
 }
 
