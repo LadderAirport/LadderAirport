@@ -289,7 +289,7 @@ func (s *Store) migrateRoutePlanOwnership() error {
 
 	type planRow struct{ id, name, owner string }
 	rows, err := tx.Query(`SELECT id, name, COALESCE(subscription_id, '') FROM route_plans
-		WHERE scope = 'subscription' ORDER BY created_at_unix, id`)
+		WHERE scope = 'subscription' ORDER BY created_at_unix, rowid`)
 	if err != nil {
 		return fmt.Errorf("迁移路由规则归属失败：%w", err)
 	}
@@ -309,7 +309,7 @@ func (s *Store) migrateRoutePlanOwnership() error {
 
 	for _, p := range plans {
 		binderRows, err := tx.Query(`SELECT id, name FROM subscriptions WHERE route_plan_id = ?
-			ORDER BY created_at_unix, id`, p.id)
+			ORDER BY created_at_unix, rowid`, p.id)
 		if err != nil {
 			return fmt.Errorf("迁移路由规则归属失败：%w", err)
 		}
