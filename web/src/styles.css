@@ -1,0 +1,23 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+/*
+ * Ladder Airport uses HeroUI's default theme as-is. Only behavioural tokens
+ * are tuned here; do not restyle components — see web/DESIGN.md.
+ */
+@layer theme {
+  :root {
+    /* Icon-only buttons rely on tooltips for their names; 1.5s is too slow. */
+    --tooltip-delay: 400ms;
+    --tooltip-close-delay: 100ms;
+  }
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+  body {
+    font-feature-settings: "tnum" 1;
+  }
+}

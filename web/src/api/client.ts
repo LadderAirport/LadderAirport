@@ -544,6 +544,8 @@ export interface Settings {
   max_concurrency: number
   listen_addr: string
   public_base_url?: string
+  /** Comma-separated CIDRs whose X-Forwarded-Proto is trusted. */
+  trusted_proxy_cidrs?: string
 }
 
 export interface SubscriptionNodeInbound {
@@ -576,8 +578,6 @@ export interface Subscription {
   include_all_chains: boolean
   external_source_ids?: string[]
   enabled: boolean
-  /** Bound route plan (scope=subscription); empty means none. */
-  route_plan_id?: string
   /** Admin kill-switch: disabled subscriptions return 404 on the public link. */
   disabled: boolean
   /** Bound proxy user; empty means shared inbound credentials. */
@@ -629,7 +629,7 @@ export interface RoutePlanRule {
   match_type: RoutePlanMatchType
   match_value: string
   action: RoutePlanAction
-  /** Required when action === 'proxy'; must reference an existing chain. */
+  /** Global plans: required when action === 'proxy'. Subscription plans never store one. */
   target_chain_id?: string
   enabled: boolean
 }
@@ -638,6 +638,7 @@ export interface RoutePlan {
   id: string
   name: string
   scope: 'global' | 'subscription' | string
+  /** Owning subscription of a subscription-scope plan; the plan applies there. */
   subscription_id?: string
   enabled: boolean
   sort_order: number
@@ -841,6 +842,7 @@ export interface PutSettingsInput {
   max_concurrency?: number
   listen_addr?: string
   public_base_url?: string
+  trusted_proxy_cidrs?: string
   new_password?: string
 }
 
@@ -1376,7 +1378,6 @@ export function createSubscription(body: {
   chain_ids?: string[]
   include_all_chains?: boolean
   external_source_ids?: string[]
-  route_plan_id?: string
   user_id?: string
   enabled?: boolean
 }): Promise<Subscription> {
@@ -1395,7 +1396,6 @@ export function updateSubscription(
     chain_ids?: string[]
     include_all_chains?: boolean
     external_source_ids?: string[]
-    route_plan_id?: string
     user_id?: string
     enabled?: boolean
     rotate_token?: boolean
@@ -1479,6 +1479,8 @@ export function updateRoutePlan(
   id: string,
   body: {
     name?: string
+    /** Moves a subscription-scope plan to another subscription. */
+    subscription_id?: string
     enabled?: boolean
     sort_order?: number
     rules?: RoutePlanRule[]

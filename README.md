@@ -10,15 +10,16 @@
 
 ## 功能
 
-- **节点**：登记 / 探测 / 启停 / 远程升级，系统指标与 BBR 拥塞控制开关，卡片与表格总览；NAT 节点可选 uplink（见 [Agent 上行](docs/agent-uplink.md)）
+- **节点**：登记 / 探测 / 启停 / 远程升级，系统指标历史图表与 BBR 拥塞控制开关，总览页汇总离线节点、证书到期、外部源异常等待处理事项；NAT 节点可选 uplink（见 [Agent 上行](docs/agent-uplink.md)）
 - **入站模板**：SS / Trojan / VLESS(Reality) / Hysteria2 / TUIC / AnyTLS / VMess / HTTP / SOCKS5 / Auto(HTTP+SOCKS5)
 - **配置下发**：关联入站 → 完整 sing-box JSON → push 走 gRPC，uplink 等下次 HTTP 拉取；启动时自动同步并重试
 - **FRP Server**：节点内嵌 FRPS，Panel 加密保存认证令牌并独立下发、启停和查看状态
 - **订阅**：Clash / sing-box（客户端需 1.12 及以上）链接，基础 CN 分流；无法从 UA 或参数识别格式时回退到订阅保存的格式；可聚合外部机场订阅源；订阅令牌支持轮换与停用
 - **用户准入**：不设登录入口，按用户派生独立的 UUID / 密码并写入节点入站；节点可设为「仅准入用户」，停用用户即同时吊销订阅与节点访问（见 [用户与协议准入](docs/proxy-users.md)）
 - **代理链**：2–8 个节点入站串成多跳链路，在客户端配置中组合（Clash `dialer-proxy` / sing-box `detour`），节点无需额外配置（见 [代理链](docs/proxy-chains.md)）
-- **路由计划**：全局计划下发节点 sing-box 路由规则，订阅级计划注入订阅渲染输出；域名 / 关键字 / IP / 进程名匹配，代理链 / 直连 / 拦截动作（见 [路由计划](docs/route-plans.md)）
+- **路由规则**：全局规则下发到节点 sing-box，订阅级规则注入订阅渲染输出；域名 / 关键字 / IP / 进程名匹配，代理链 / 直连 / 拦截动作（见 [路由规则](docs/route-plans.md)）
 - **DNS / ACME**：AliDNS、DNSPod、Cloudflare 自动解析；DNS-01 自动签发和续期协议 TLS 证书，私钥只留在 Agent
+- **管理界面**：基于 HeroUI 的 Web 控制台，明暗主题，桌面与移动端均可用；用状态标签、计量条和链路图表达状态，少用说明文字
 - **部署**：一键装成 systemd 服务；OpenWrt 路由节点见兄弟仓 [LadderAirportOpenwrt](https://github.com/LadderAirport/LadderAirportOpenwrt)
 
 ## 快速安装

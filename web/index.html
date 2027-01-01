@@ -6,17 +6,22 @@
     <link rel="icon" type="image/png" href="/logo.png" />
     <title>Ladder Airport</title>
     <script>
-      (function() {
-        const theme = localStorage.getItem('la-theme') || 'light';
-        if (theme === 'dark') {
-          document.documentElement.classList.add('dark');
-        } else {
-          document.documentElement.classList.remove('dark');
-        }
+      // Apply the stored HeroUI theme before first paint (same key as useTheme).
+      (function () {
+        try {
+          var legacy = localStorage.getItem('la-theme');
+          if (legacy && !localStorage.getItem('heroui-theme')) localStorage.setItem('heroui-theme', legacy);
+          var stored = localStorage.getItem('heroui-theme') || 'system';
+          var resolved = stored === 'system'
+            ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+            : stored;
+          document.documentElement.classList.add(resolved);
+          document.documentElement.setAttribute('data-theme', resolved);
+        } catch (e) {}
       })();
     </script>
   </head>
-  <body>
+  <body class="bg-background text-foreground">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
