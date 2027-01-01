@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Card, Chip, EmptyState, Link, Meter, Skeleton, Table, toast } from '@heroui/react'
+import { Button, Card, Chip, Disclosure, EmptyState, Link, Meter, Skeleton, Table, toast } from '@heroui/react'
 import { ArrowDown, ArrowUp, ArrowsRotateRight, CircleCheck, Server, TriangleExclamation } from '@gravity-ui/icons'
 import {
   fleetOverview,
@@ -26,7 +26,25 @@ type Attention = { key: string; tone: 'danger' | 'warning'; title: string; detai
 
 const DAY = 86400
 
+const ATTENTION_KEY = 'la-overview-attention-open'
+
+function useStoredFlag(key: string, fallback: boolean): [boolean, (next: boolean) => void] {
+  const [value, setValue] = useState(() => {
+    const stored = localStorage.getItem(key)
+    return stored === null ? fallback : stored === '1'
+  })
+  const update = useCallback(
+    (next: boolean) => {
+      setValue(next)
+      localStorage.setItem(key, next ? '1' : '0')
+    },
+    [key],
+  )
+  return [value, update]
+}
+
 export default function Overview() {
+  const [attentionOpen, setAttentionOpen] = useStoredFlag(ATTENTION_KEY, true)
   const [fleet, setFleet] = useState<FleetOverview | null>(null)
   const [meta, setMeta] = useState<MetaInfo | null>(null)
   const [subs, setSubs] = useState<Subscription[]>([])
@@ -172,38 +190,53 @@ export default function Overview() {
       </div>
 
       <Card>
-        <Card.Header className="flex-row items-center justify-between">
-          <Card.Title>需要处理</Card.Title>
-          {attention.length > 0 && (
-            <Chip size="sm" color={attention.some((a) => a.tone === 'danger') ? 'danger' : 'warning'}>
-              {attention.length}
-            </Chip>
-          )}
-        </Card.Header>
-        <Card.Content>
-          {!fleet ? (
-            <Skeleton className="h-12 rounded-lg" />
-          ) : attention.length === 0 ? (
-            <div className="flex items-center gap-2 py-2 text-success">
-              <CircleCheck />
-              <span className="text-sm">一切正常</span>
-            </div>
-          ) : (
-            <ul className="flex flex-col divide-y divide-separator">
-              {attention.map((item) => (
-                <li key={item.key} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
-                  <TriangleExclamation className={`mt-0.5 size-4 shrink-0 ${item.tone === 'danger' ? 'text-danger' : 'text-warning'}`} />
-                  <div className="min-w-0 flex-1">
-                    <Link href={item.href} className="font-medium">
-                      {item.title}
-                    </Link>
-                    {item.detail && <p className="truncate text-sm text-muted" title={item.detail}>{item.detail}</p>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card.Content>
+        <Disclosure isExpanded={attentionOpen} onExpandedChange={setAttentionOpen}>
+          <Disclosure.Heading>
+            <Button slot="trigger" variant="ghost" fullWidth className="justify-between px-2">
+              <span className="flex items-center gap-2">
+                <Card.Title>需要处理</Card.Title>
+                {attention.length > 0 && (
+                  <Chip size="sm" variant="soft" color={attention.some((a) => a.tone === 'danger') ? 'danger' : 'warning'}>
+                    {attention.length}
+                  </Chip>
+                )}
+              </span>
+              <Disclosure.Indicator />
+            </Button>
+          </Disclosure.Heading>
+          <Disclosure.Content>
+            <Disclosure.Body className="px-2 pt-3">
+              {!fleet ? (
+                <Skeleton className="h-12 rounded-lg" />
+              ) : attention.length === 0 ? (
+                <div className="flex items-center gap-2 py-2 text-success">
+                  <CircleCheck />
+                  <span className="text-sm">一切正常</span>
+                </div>
+              ) : (
+                <ul className="flex flex-col divide-y divide-separator">
+                  {attention.map((item) => (
+                    <li key={item.key} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+                      <TriangleExclamation
+                        className={`mt-0.5 size-4 shrink-0 ${item.tone === 'danger' ? 'text-danger' : 'text-warning'}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <Link href={item.href} className="font-medium">
+                          {item.title}
+                        </Link>
+                        {item.detail && (
+                          <p className="truncate text-sm text-muted" title={item.detail}>
+                            {item.detail}
+                          </p>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Disclosure.Body>
+          </Disclosure.Content>
+        </Disclosure>
       </Card>
 
       <Table>

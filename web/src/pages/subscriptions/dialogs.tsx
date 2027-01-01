@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Chip, Modal, Skeleton, Spinner, Tabs, toast } from '@heroui/react'
+import { Alert, Button, Chip, Disclosure, Modal, Skeleton, Spinner, Tabs, toast } from '@heroui/react'
 import { ArrowsRotateRight, Copy, QrCode as QrCodeIcon } from '@gravity-ui/icons'
 import { previewSubscription, type Subscription } from '../../api/client'
 import { CopyField, errorText } from '../../components/common'
@@ -176,9 +176,10 @@ export function SubscriptionPreviewModal({ target, onClose }: { target: Subscrip
 export type SourcePreview = { name: string; count: number; names: string[]; warnings?: string[] }
 
 export function SourcePreviewModal({ target, onClose }: { target: SourcePreview | null; onClose: () => void }) {
+  const warnings = target?.warnings ?? []
   return (
     <Modal.Backdrop isOpen={target !== null} onOpenChange={(open) => !open && onClose()}>
-      <Modal.Container size="lg">
+      <Modal.Container size="lg" scroll="inside">
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
@@ -188,18 +189,36 @@ export function SourcePreviewModal({ target, onClose }: { target: SourcePreview 
             </Modal.Heading>
           </Modal.Header>
           <Modal.Body className="flex flex-col gap-3">
-            {target?.warnings?.map((warning, i) => (
-              <Alert key={i} status="warning">
+            {warnings.length > 0 && (
+              <Alert status="warning" className="shrink-0">
                 <Alert.Indicator />
-                <Alert.Content>
-                  <Alert.Description>{warning}</Alert.Description>
+                <Alert.Content className="min-w-0">
+                  <Disclosure>
+                    <Disclosure.Heading>
+                      <Button slot="trigger" variant="ghost" size="sm" className="-ms-2">
+                        去重移除了 {warnings.length} 个重复节点
+                        <Disclosure.Indicator />
+                      </Button>
+                    </Disclosure.Heading>
+                    <Disclosure.Content>
+                      <Disclosure.Body>
+                        <ul className="flex flex-col gap-1 pt-1 text-xs">
+                          {warnings.map((warning, i) => (
+                            <li key={i} className="break-all">
+                              {warning.replace(/^去重：/, '')}
+                            </li>
+                          ))}
+                        </ul>
+                      </Disclosure.Body>
+                    </Disclosure.Content>
+                  </Disclosure>
                 </Alert.Content>
               </Alert>
-            ))}
+            )}
             {target && target.names.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted">没有解析到节点</p>
             ) : (
-              <ul className="grid max-h-[55vh] gap-x-4 overflow-auto sm:grid-cols-2">
+              <ul className="grid shrink-0 gap-x-4 sm:grid-cols-2">
                 {target?.names.map((name, i) => (
                   <li key={i} className="truncate border-b border-separator py-1.5 font-mono text-xs" title={name}>
                     {name}
