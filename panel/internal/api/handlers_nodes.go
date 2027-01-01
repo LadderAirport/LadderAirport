@@ -1004,10 +1004,16 @@ func (s *Server) handleNodeLogs(w http.ResponseWriter, r *http.Request) {
 			// Client disconnect or stream end — stop cleanly.
 			return
 		}
+		source := line.GetSource()
+		if source == "" {
+			// Agents before the source field only streamed their own logs.
+			source = "agent"
+		}
 		payload, err := json.Marshal(map[string]any{
 			"level":   line.GetLevel(),
 			"message": line.GetMessage(),
 			"ts":      line.GetTsUnixMs(),
+			"source":  source,
 		})
 		if err != nil {
 			return

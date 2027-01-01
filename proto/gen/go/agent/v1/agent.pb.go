@@ -1798,10 +1798,13 @@ func (x *StreamLogsRequest) GetTail() int32 {
 }
 
 type LogLine struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TsUnixMs      int64                  `protobuf:"varint,1,opt,name=ts_unix_ms,json=tsUnixMs,proto3" json:"ts_unix_ms,omitempty"`
-	Level         string                 `protobuf:"bytes,2,opt,name=level,proto3" json:"level,omitempty"` // debug | info | warn | error
-	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	TsUnixMs int64                  `protobuf:"varint,1,opt,name=ts_unix_ms,json=tsUnixMs,proto3" json:"ts_unix_ms,omitempty"`
+	Level    string                 `protobuf:"bytes,2,opt,name=level,proto3" json:"level,omitempty"` // debug | info | warn | error
+	Message  string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	// agent | proxy (sing-box). Empty from agents that predate the field;
+	// treat as agent.
+	Source        string `protobuf:"bytes,4,opt,name=source,proto3" json:"source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1853,6 +1856,13 @@ func (x *LogLine) GetLevel() string {
 func (x *LogLine) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *LogLine) GetSource() string {
+	if x != nil {
+		return x.Source
 	}
 	return ""
 }
@@ -3319,12 +3329,13 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x10memory_rss_bytes\x18\x05 \x01(\x03R\x0ememoryRssBytes\"=\n" +
 	"\x11StreamLogsRequest\x12\x14\n" +
 	"\x05level\x18\x01 \x01(\tR\x05level\x12\x12\n" +
-	"\x04tail\x18\x02 \x01(\x05R\x04tail\"W\n" +
+	"\x04tail\x18\x02 \x01(\x05R\x04tail\"o\n" +
 	"\aLogLine\x12\x1c\n" +
 	"\n" +
 	"ts_unix_ms\x18\x01 \x01(\x03R\btsUnixMs\x12\x14\n" +
 	"\x05level\x18\x02 \x01(\tR\x05level\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\x17\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x16\n" +
+	"\x06source\x18\x04 \x01(\tR\x06source\"\x17\n" +
 	"\x15ListInterfacesRequest\"\xa7\x01\n" +
 	"\x10NetworkInterface\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +

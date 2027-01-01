@@ -124,6 +124,7 @@ func main() {
 	logs := control.NewLogBuf(0)
 	// Mirror process logs into the ring buffer so StreamLogs can serve them.
 	log.SetOutput(io.MultiWriter(os.Stderr, logs.Writer("info")))
+	rt.SetProxyLogWriter(logs.ProxyWriter())
 	singboxVer := control.SingboxVersion()
 	frpsVer := frpsruntime.Version()
 	agentVersion := version.Version

@@ -61,6 +61,17 @@ type BoxRuntime struct {
 	// Traffic persist loop lifecycle (guarded by applyMu; nil when not running).
 	stopTrafficPersist chan struct{}
 	trafficPersistDone chan struct{}
+
+	// proxyLog receives sing-box logs (besides stderr) so the panel can
+	// stream them; attached to every instance this runtime starts.
+	proxyLog *ProxyLogWriter
+}
+
+// SetProxyLogWriter forwards logs of instances started afterwards to w.
+func (r *BoxRuntime) SetProxyLogWriter(w *ProxyLogWriter) {
+	r.applyMu.Lock()
+	defer r.applyMu.Unlock()
+	r.proxyLog = w
 }
 
 // NewBoxRuntime creates a BoxRuntime. dataDir, if non-empty, receives current.json
@@ -204,6 +215,9 @@ func (r *BoxRuntime) startInstanceLocked(opts option.Options, configJSON, hash s
 	if err != nil {
 		cancel()
 		return fmt.Errorf("创建代理实例失败：%w", err)
+	}
+	if r.proxyLog != nil {
+		instance.LogFactory().AttachPlatformWriter(r.proxyLog)
 	}
 
 	tracker := newTrafficTracker()

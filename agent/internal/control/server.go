@@ -530,5 +530,6 @@ func toProtoLogLine(line LogLine) *agentv1.LogLine {
 		TsUnixMs: line.TsUnixMs,
 		Level:    line.Level,
 		Message:  line.Message,
+		Source:   line.Source,
 	}
 }

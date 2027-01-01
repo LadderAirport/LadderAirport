@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ladderairport/agent/internal/control"
@@ -160,4 +161,21 @@ func TestBoxRuntimeTrafficPersistence(t *testing.T) {
 		t.Fatalf("expected uplink=12345 downlink=67890, got uplink=%d downlink=%d",
 			metrics.UplinkBytes, metrics.DownlinkBytes)
 	}
+}
+
+func TestBoxRuntimeForwardsProxyLogs(t *testing.T) {
+	rt := control.NewBoxRuntime("")
+	logs := control.NewLogBuf(0)
+	rt.SetProxyLogWriter(logs.ProxyWriter())
+	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+	cfg := `{"log":{"level":"info"},"inbounds":[{"type":"mixed","tag":"probe-in","listen":"127.0.0.1","listen_port":0}],"outbounds":[{"type":"direct","tag":"direct"}]}`
+	if err := rt.Apply(context.Background(), cfg, "logs"); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range logs.Tail(0) {
+		if line.Source == control.LogSourceProxy && strings.Contains(line.Message, "probe-in") {
+			return
+		}
+	}
+	t.Fatalf("no proxy log mentioning the inbound: %+v", logs.Tail(0))
 }

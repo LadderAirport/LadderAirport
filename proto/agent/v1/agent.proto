@@ -205,6 +205,9 @@ message LogLine {
   int64 ts_unix_ms = 1;
   string level = 2; // debug | info | warn | error
   string message = 3;
+  // agent | proxy (sing-box). Empty from agents that predate the field;
+  // treat as agent.
+  string source = 4;
 }
 
 message ListInterfacesRequest {}

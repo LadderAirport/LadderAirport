@@ -1039,15 +1039,18 @@ export function revealNodeFRPSToken(id: string): Promise<{ auth_token: string }>
 /**
  * Stream node logs via fetch + ReadableStream so the session cookie is sent.
  * EventSource does not reliably include credentials in all browsers.
- * Yields parsed SSE `data:` payloads (JSON objects with level/message/ts).
+ * Yields parsed SSE `data:` payloads (JSON objects with level/message/ts/source).
  */
+export type NodeLogSource = 'agent' | 'proxy'
+export type NodeLogLine = { level: string; message: string; ts: number; source: NodeLogSource }
+
 export async function streamNodeLogs(
   id: string,
   opts: {
     level?: string
     tail?: number
     signal?: AbortSignal
-    onLine: (line: { level: string; message: string; ts: number }) => void
+    onLine: (line: NodeLogLine) => void
   },
 ): Promise<void> {
   const qs = new URLSearchParams()
@@ -1091,12 +1094,13 @@ export async function streamNodeLogs(
         const payload = line.slice(5).trim()
         if (!payload) continue
         try {
-          const obj = JSON.parse(payload) as {
-            level: string
-            message: string
-            ts: number
-          }
-          opts.onLine(obj)
+          const obj = JSON.parse(payload) as Partial<NodeLogLine>
+          opts.onLine({
+            level: obj.level || 'info',
+            message: obj.message ?? '',
+            ts: obj.ts || Date.now(),
+            source: obj.source === 'proxy' ? 'proxy' : 'agent',
+          })
         } catch {
           // ignore non-JSON data lines
         }
