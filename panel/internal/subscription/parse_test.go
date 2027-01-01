@@ -244,3 +244,23 @@ proxies:
 		t.Fatalf("strict TLSSkipVerify = %v", eps[1].TLSSkipVerify)
 	}
 }
+
+// SS-2022 keys are base64 and routinely contain "+", "/" and "=". SIP002
+// percent-encodes them; decoding must not turn "+" into a space.
+func TestParseSSURIKeepsPlusInPassword(t *testing.T) {
+	cases := map[string]string{
+		"ss://2022-blake3-aes-128-gcm:abc%2Bdef%2Fghi%3D@203.0.113.1:8388#a": "abc+def/ghi=",
+		"ss://2022-blake3-aes-128-gcm:abc+def@203.0.113.1:8388#b":            "abc+def",
+		// base64(method:password) userinfo form.
+		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:p+q")) + "@203.0.113.1:8388#c": "p+q",
+	}
+	for raw, want := range cases {
+		ep, err := parseOneShareURI(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if got, _ := ep.Params["password"].(string); got != want {
+			t.Fatalf("%s: password=%q want %q", raw, got, want)
+		}
+	}
+}

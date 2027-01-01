@@ -13,7 +13,7 @@ DNS 存在这条 Agent 上，没有全局层，也没有单独的设备表。Pan
 
 ## URL
 
-Panel 在生成节点配置时把 URL 拆成 sing-box 1.12 的 typed server：`type`、`server`、`server_port`，HTTPS / HTTP/3 还有 `path`，TLS 类还有 `tls.enabled` 和 `tls.server_name`。`server_name` 就是 URL 里的主机，证书按这个名字校验。IP 主机不会作为 SNI 发出，但会用来核对证书里的 IP。
+Panel 在生成节点配置时把 URL 拆成 sing-box 1.12 的 typed server：`type`、`server`、`server_port`，HTTPS / HTTP/3 还有 `path`，TLS 类还有 `tls.enabled` 和 `tls.server_name`。`server_name` 默认就是 URL 里的主机，证书按这个名字校验；行上单独保存了 `server_name` 时改用它，用于证书不含该 IP 的 DoH/DoT。IP 主机不会作为 SNI 发出，但会用来核对证书里的 IP。
 
 | URL | 生成结果 |
 |-----|----------|
@@ -60,7 +60,7 @@ URL 的主机是域名时，生成配置会给它加上 `domain_resolver`，策�
 
 ## 旧数据
 
-读 `dns_json` 时，旧行 `{tag,type,server,server_port,path,server_name,enabled}` 会转成 `{name,url}`。名称用原来的 `name` 或 `tag`。URL 由类型、地址、端口、路径拼出来；`server_name` 不再单独保存，下次生成配置时证书名等于 URL 主机。`enabled: false` 的旧行丢弃，不再下发。空的服务器列表会恢复上面四台默认值。下一次保存会把新的 `{name,url}` 写回数据库。
+读 `dns_json` 时，旧行 `{tag,type,server,server_port,path,server_name,enabled}` 会转成 `{name,url}`。名称用原来的 `name` 或 `tag`。URL 由类型、地址、端口、路径拼出来；旧行的 `server_name` 与 URL 主机不同时保留为行上的 `server_name`，生成配置时继续作为 SNI。`enabled: false` 的旧行丢弃，不再下发。服务器列表为空时只补回上面四台默认服务器，策略、嗅探、缓存等其他设置保持不变；只有完全空的配置才整体恢复默认值。下一次保存会把新的 `{name,url,server_name}` 写回数据库。
 
 缓存默认：`independent_cache`，容量 2048，`reverse_mapping` 开启，不禁用过期。地址策略默认 `prefer_ipv4`，用在路由计划的 `resolve` 动作上。ECS `client_subnet` 默认空；填了 IP 会存成 `/32` 或 `/128`，并写到 `dns.client_subnet`。
 
@@ -82,6 +82,8 @@ sing-box 不低于 1.12 时，节点配置还会：
 - OpenWrt 节点不改 dnsmasq，不监听 53，不劫持局域网 DNS。DoH 由 sing-box 自己拨出。
 
 ## 版本
+
+版本门槛只比较主、次、修订号，忽略预发布和 git describe 后缀：`1.13.0-beta.1`、`1.13.0-3-gabc` 都按 1.13 处理。
 
 Panel 只在上报的 `singbox_version` 能解析且不低于 1.12.0 时写入新的 `dns` 块、嗅探和 `domain_resolver`。版本为空或更低时，下发的 JSON 与原来一样，旧 Agent 不受影响。
 

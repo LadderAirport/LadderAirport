@@ -742,6 +742,8 @@ export interface CreateNodeInput {
 export interface NodeDNSServer {
   name: string
   url: string
+  /** TLS SNI for DoH/DoT to an IP (kept from legacy rows); empty uses the URL host. */
+  server_name?: string
 }
 
 /** Per-node DNS. Server order is the list order; the first row is final. */
@@ -943,18 +945,6 @@ export interface SetNodeInboundsResult {
   deploy_message?: string
   apply_task?: Task
   start_task?: Task
-}
-
-/** Attach inbounds (legacy IDs only) and auto-apply+start on the agent. */
-export function setNodeInbounds(
-  id: string,
-  inbound_ids: string[],
-  opts?: { skip_deploy?: boolean },
-): Promise<SetNodeInboundsResult> {
-  return request('PUT', `/nodes/${id}/inbounds`, {
-    inbound_ids,
-    skip_deploy: opts?.skip_deploy ?? false,
-  })
 }
 
 /** Attach inbounds with per-inbound public host/port overrides. */
@@ -1302,8 +1292,9 @@ export function reconcileManagedDomain(id: string): Promise<AutomationJob> {
 }
 
 export function deleteManagedDomain(id: string, deleteRecords: boolean): Promise<AutomationJob | void> {
-  const qs = deleteRecords ? '?delete_records=true' : ''
-  return request('DELETE', `/managed-domains/${encodeURIComponent(id)}${qs}`)
+  // Always explicit: false removes the domain from Panel only and keeps the
+  // external records (also the way out when DNS cleanup can no longer run).
+  return request('DELETE', `/managed-domains/${encodeURIComponent(id)}?delete_records=${deleteRecords}`)
 }
 
 export function listACMEAccounts(): Promise<ACMEAccount[]> {

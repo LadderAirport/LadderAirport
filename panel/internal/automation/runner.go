@@ -3,6 +3,7 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -174,8 +175,8 @@ func (r *Runner) execute(ctx context.Context, job *store.AutomationJob) {
 		state = "retry_wait"
 		message = err.Error()
 		nextRun = started.Add(jobRetryDelay(job.Attempt)).Unix()
-		if job.Type != "dns.reconcile" && job.Type != "dns.cleanup" &&
-			job.Type != "certificate.issue" {
+		if (job.Type != "dns.reconcile" && job.Type != "dns.cleanup" &&
+			job.Type != "certificate.issue") || isPermanent(err) {
 			state = "failed"
 			nextRun = 0
 		}
@@ -243,6 +244,12 @@ func (r *Runner) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+// isPermanent reports whether a service marked err as not worth retrying.
+func isPermanent(err error) bool {
+	var p interface{ Permanent() bool }
+	return errors.As(err, &p) && p.Permanent()
 }
 
 func jobRetryDelay(attempt int) time.Duration {

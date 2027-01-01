@@ -34,6 +34,7 @@ export function cloneNodeDNS(dns?: NodeDNS): NodeDNS {
     servers: source.servers.map((server) => ({
       name: server.name,
       url: server.url,
+      ...(server.server_name ? { server_name: server.server_name } : {}),
     })),
   }
 }

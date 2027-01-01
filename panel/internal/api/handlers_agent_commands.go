@@ -163,7 +163,10 @@ func (s *Server) enqueueIfUplink(w http.ResponseWriter, r *http.Request, capabil
 	if _, connected := s.uplinkClient(node.ID); connected {
 		return false
 	}
-	if capability != "" && len(node.Capabilities) > 0 && !slices.Contains(node.Capabilities, capability) {
+	// Uplink agents report capabilities with every report; one that reported
+	// none predates capability gating and cannot run gated commands (it would
+	// fail with an unknown command type and keep the UI polling).
+	if capability != "" && !slices.Contains(node.Capabilities, capability) {
 		writeError(w, http.StatusBadRequest, errAgentTooOld)
 		return true
 	}

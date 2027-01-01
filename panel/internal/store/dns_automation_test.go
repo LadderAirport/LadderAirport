@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -397,5 +398,163 @@ func TestDeleteNodeCancelsDNSAndCertificateJobs(t *testing.T) {
 	}
 	if len(jobs) != 0 {
 		t.Fatalf("orphan jobs remain: %+v", jobs)
+	}
+}
+
+func TestMultiZoneV0100DNSAccountIsSplitPerZone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "multizone.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{Name: "edge", Address: "192.0.2.10", GRPCPort: 50051}
+	if err := s.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	account := &DNSAccount{
+		Name: "legacy", Provider: "cloudflare", Zone: "example.com",
+		CredentialsCiphertext: "encrypted", Settings: map[string]any{"k": "v"}, Enabled: true,
+	}
+	if err := s.CreateDNSAccount(account); err != nil {
+		t.Fatal(err)
+	}
+	// A name collision forces the split account to pick a unique name.
+	if err := s.CreateDNSAccount(&DNSAccount{
+		Name: "legacy (example.net)", Provider: "cloudflare", Zone: "other.org", Enabled: true,
+		Settings: map[string]any{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(fqdn string) *ManagedDomain {
+		d := &ManagedDomain{
+			NodeID: node.ID, DNSAccountID: account.ID, Zone: "example.com",
+			FQDN: fqdn, RecordMode: "a", AddressSource: "manual",
+			ManualIPv4: "192.0.2.10", TTL: 300, Enabled: true,
+		}
+		if err := s.CreateManagedDomain(d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	a, b, c := mk("a.example.com"), mk("b.example.com"), mk("c.example.net")
+	// Recreate the v0.10.0 state: no account zone, domains in two zones.
+	if _, err := s.db.Exec(`UPDATE dns_accounts SET zone = '' WHERE id = ?`, account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE managed_domains SET zone = 'example.net' WHERE id = ?`, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // second open must be a no-op
+		s, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	original, err := s.GetDNSAccount(account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.Zone != "example.com" || original.CredentialsCiphertext != "encrypted" || !original.Enabled {
+		t.Fatalf("original account = %+v", original)
+	}
+	for _, d := range []*ManagedDomain{a, b} {
+		got, _ := s.GetManagedDomain(d.ID)
+		if got.DNSAccountID != account.ID {
+			t.Fatalf("domain %s moved: %+v", d.FQDN, got)
+		}
+		got.Enabled = false
+		if err := s.UpdateManagedDomain(got); err != nil {
+			t.Fatalf("UpdateManagedDomain(%s) = %v", d.FQDN, err)
+		}
+	}
+	moved, _ := s.GetManagedDomain(c.ID)
+	split, err := s.GetDNSAccount(moved.DNSAccountID)
+	if err != nil || moved.DNSAccountID == account.ID {
+		t.Fatalf("c.example.net not moved: %+v %v", moved, err)
+	}
+	if split.Zone != "example.net" || split.Enabled || split.CredentialsCiphertext != "" ||
+		split.Provider != "cloudflare" || split.Settings["k"] != "v" ||
+		split.Name != "legacy (example.net) #2" || !strings.Contains(split.LastTestError, "重新填写凭据") {
+		t.Fatalf("split account = %+v", split)
+	}
+	if err := s.UpdateManagedDomain(moved); err != nil {
+		t.Fatalf("UpdateManagedDomain(moved) = %v", err)
+	}
+	accounts, _ := s.ListDNSAccounts()
+	if len(accounts) != 3 {
+		t.Fatalf("accounts = %d, want 3 (split must run once)", len(accounts))
+	}
+}
+
+func TestCallbackMigrationKeepsDeletingState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "callback-deleting.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{Name: "edge", Address: "192.0.2.10", GRPCPort: 50051}
+	if err := s.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	account := &DNSAccount{
+		Name: "legacy-callback", Provider: "callback", Zone: "example.com",
+		CredentialsCiphertext: "encrypted", Settings: map[string]any{}, Enabled: true,
+	}
+	if err := s.CreateDNSAccount(account); err != nil {
+		t.Fatal(err)
+	}
+	domain := &ManagedDomain{
+		NodeID: node.ID, DNSAccountID: account.ID, Zone: account.Zone,
+		FQDN: "edge.example.com", RecordMode: "a", AddressSource: "manual",
+		ManualIPv4: "192.0.2.10", TTL: 300, Enabled: false, State: "deleting",
+		CreatedAByPanel: true,
+	}
+	if err := s.CreateManagedDomain(domain); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	got, err := s.GetManagedDomain(domain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "deleting" {
+		t.Fatalf("state = %q, want deleting", got.State)
+	}
+}
+
+func TestScheduleManagedDomainRetrySkipsZoneValidation(t *testing.T) {
+	s := openTestStore(t)
+	_, _, account, domain, _ := createDNSFixture(t, s)
+	if _, err := s.db.Exec(`UPDATE dns_accounts SET zone = '' WHERE id = ?`, account.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateManagedDomain(domain); err == nil {
+		t.Fatal("expected zone validation failure")
+	}
+	if err := s.ScheduleManagedDomainRetry(domain.ID, "retry_wait", 3, 12345, "失败"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetManagedDomain(domain.ID)
+	if got.State != "retry_wait" || got.RetryCount != 3 || got.NextReconcileUnix != 12345 || got.LastError != "失败" {
+		t.Fatalf("domain = %+v", got)
+	}
+	if err := s.ScheduleManagedDomainRetry("missing", "retry_wait", 1, 1, ""); !errors.Is(err, ErrManagedDomainNotFound) {
+		t.Fatalf("missing err = %v", err)
 	}
 }

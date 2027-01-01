@@ -37,7 +37,18 @@ type ProxyEndpoint struct {
 	// Hidden keeps an intermediate chain hop out of selectable groups; it is
 	// still emitted so the next hop can reference it.
 	Hidden bool
+	// AddressSource records where Server came from for local endpoints, so
+	// later host rewrites (node domain / use_domain) never replace an explicit
+	// FRP server or per-binding public address. Empty means node-derived.
+	AddressSource string
 }
+
+// Address sources for local endpoints.
+const (
+	AddressSourceNode    = ""
+	AddressSourceBinding = "binding"
+	AddressSourceFRP     = "frp"
+)
 
 // clientServerHost returns the host clients should dial.
 // Prefer PublicAddress when set; otherwise fall back to control Address.
@@ -130,6 +141,10 @@ func collectEndpointsFromAttachments(
 				port = store.MapPublicPort(n.PortMappings, listenPort)
 			}
 			server := clientServerHostForInbound(n, att.PublicAddress)
+			source := AddressSourceNode
+			if strings.TrimSpace(att.PublicAddress) != "" {
+				source = AddressSourceBinding
+			}
 			frp, frpEnabled, err := frpconnection.ParseParams(in.Params)
 			if err != nil {
 				return nil, fmt.Errorf("入站 %q：%w", in.Name, err)
@@ -137,6 +152,7 @@ func collectEndpointsFromAttachments(
 			if frpEnabled {
 				server = frp.ServerAddr
 				port = frp.RemotePort
+				source = AddressSourceFRP
 			}
 			if server == "" || server == "0.0.0.0" || server == "::" {
 				continue
@@ -150,6 +166,8 @@ func collectEndpointsFromAttachments(
 				Port:     port,
 				Protocol: in.Protocol,
 				Params:   in.Params,
+
+				AddressSource: source,
 			})
 		}
 	}
@@ -436,7 +454,7 @@ func RenderSingbox(endpoints []ProxyEndpoint) ([]byte, error) {
 }
 
 // RenderSingboxWithRules is RenderSingbox with subscription route-plan rules
-// injected after the DNS hijack rule and before the private/CN direct rules.
+// injected after the sniff/DNS hijack rules and before the private/CN direct rules.
 func RenderSingboxWithRules(endpoints []ProxyEndpoint, planRules []store.RoutePlanRule) ([]byte, error) {
 	tags := make([]string, 0, len(endpoints))
 	outbounds := make([]map[string]any, 0, len(endpoints)+4)
@@ -462,14 +480,15 @@ func RenderSingboxWithRules(endpoints []ProxyEndpoint, planRules []store.RoutePl
 			"outbounds": selectorOutbounds,
 		},
 	}, outbounds...)
+	// Legacy special outbounds (block/dns) were removed in sing-box 1.13;
+	// blocking and DNS hijacking use rule actions instead.
 	outbounds = append(outbounds,
 		map[string]any{"type": "direct", "tag": "direct"},
-		map[string]any{"type": "block", "tag": "block"},
-		map[string]any{"type": "dns", "tag": "dns-out"},
 	)
 
 	routeRules := []map[string]any{
-		{"protocol": "dns", "outbound": "dns-out"},
+		{"action": "sniff"},
+		{"protocol": "dns", "action": "hijack-dns"},
 	}
 	routeRules = append(routeRules, singboxPlanRules(planRules)...)
 	routeRules = append(routeRules,
@@ -480,13 +499,13 @@ func RenderSingboxWithRules(endpoints []ProxyEndpoint, planRules []store.RoutePl
 
 	cfg := map[string]any{
 		"log": map[string]any{"level": "info"},
+		// sing-box 1.12+ typed DNS servers; the legacy address form and the
+		// outbound=any DNS rule were removed in 1.14. Outbound server names are
+		// resolved through route.default_domain_resolver instead.
 		"dns": map[string]any{
 			"servers": []map[string]any{
-				{"tag": "local", "address": "local", "detour": "direct"},
-				{"tag": "remote", "address": "8.8.8.8", "detour": "proxy"},
-			},
-			"rules": []map[string]any{
-				{"outbound": "any", "server": "local"},
+				{"type": "local", "tag": "local"},
+				{"type": "udp", "tag": "remote", "server": "8.8.8.8", "detour": "proxy"},
 			},
 			"final": "remote",
 		},
@@ -500,9 +519,10 @@ func RenderSingboxWithRules(endpoints []ProxyEndpoint, planRules []store.RoutePl
 		},
 		"outbounds": outbounds,
 		"route": map[string]any{
-			"auto_detect_interface": true,
-			"final":                 "proxy",
-			"rules":                 routeRules,
+			"auto_detect_interface":   true,
+			"default_domain_resolver": "local",
+			"final":                   "proxy",
+			"rules":                   routeRules,
 			"rule_set": []map[string]any{
 				{
 					"tag":             "geoip-cn",

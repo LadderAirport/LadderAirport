@@ -329,6 +329,25 @@ skip_management_tls() {
   is_truthy "${UPLINK}" && ! is_truthy "${UPLINK_SERVE_GRPC}"
 }
 
+# saved_install_is_uplink_only reports whether the existing agent.env was
+# written by an uplink-only install (no management mTLS material issued).
+saved_install_is_uplink_only() {
+  [[ -f "${ENV_FILE}" ]] || return 1
+  local saved_uplink saved_serve
+  saved_uplink="$(grep -E '^LADDER_UPLINK=' "${ENV_FILE}" | head -1 | cut -d= -f2- || true)"
+  saved_serve="$(grep -E '^LADDER_UPLINK_SERVE_GRPC=' "${ENV_FILE}" | head -1 | cut -d= -f2- || true)"
+  is_truthy "${saved_uplink}" && ! is_truthy "${saved_serve}"
+}
+
+# die_missing_management_tls explains why an existing install without
+# management TLS cannot be upgraded in place.
+die_missing_management_tls() {
+  if saved_install_is_uplink_only; then
+    die "现有 Agent 以仅 uplink 模式安装，未签发管理面证书，不能原地切换为 push 模式；请先用 LADDER_ACTION=uninstall LADDER_PURGE=1 全清卸载，再在 Panel 新建 push 节点并执行新的安装命令"
+  fi
+  die "检测到不兼容的旧 Agent；请先用 LADDER_ACTION=uninstall LADDER_PURGE=1 全清卸载，再在 Panel 新建节点并执行新的安装命令"
+}
+
 load_saved_uplink_mode() {
   [[ -f "${ENV_FILE}" ]] || return 0
   local saved
@@ -630,6 +649,18 @@ LOG_TAG="ladder-agent-upgrade"
 if [[ ! -f "${READY}" ]]; then
   exit 0
 fi
+# The path unit uses PathExists=: a READY marker left behind after a failure
+# would re-trigger this service until systemd hits its trigger limit and marks
+# the path unit failed, blocking all future upgrades. On any failing exit the
+# marker is renamed to .failed so the evidence is kept but the trigger is gone.
+on_exit() {
+  local rc=$?
+  if [[ ${rc} -ne 0 && -f "${READY}" ]]; then
+    mv -f "${READY}" "${READY}.failed" 2>/dev/null || rm -f "${READY}" || true
+    logger -t "${LOG_TAG}" "升级失败（退出码 ${rc}），就绪标记已改名为 ${READY}.failed"
+  fi
+}
+trap on_exit EXIT
 if [[ ! -f "${STAGED}" ]]; then
   logger -t "${LOG_TAG}" "存在升级就绪标记，但缺少待升级二进制：${STAGED}"
   rm -f "${READY}" || true
@@ -642,7 +673,7 @@ if [[ ! -s "${STAGED}" ]]; then
 fi
 
 # 若 agent 落盘了 <二进制名>.sha256（sha256sum -c 兼容格式），先校验再应用；
-# 校验失败拒绝安装并保留现场（STAGED/READY 均不删，便于排查后人工处理）。
+# 校验失败拒绝安装并保留现场（STAGED 不删，READY 改名为 .failed，便于排查后人工处理）。
 SUMS="${STAGED}.sha256"
 if [[ -f "${SUMS}" ]]; then
   if ! command -v sha256sum >/dev/null 2>&1; then
@@ -700,6 +731,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# The helper script is generated from a quoted heredoc; pass the real install
+# paths so custom INSTALL_BIN / DATA_DIR values are honoured.
+Environment="INSTALL_BIN=${INSTALL_BIN}"
+Environment="UPGRADE_DIR=${DATA_DIR}/upgrade"
+Environment="SERVICE_NAME=${SERVICE_NAME}"
 ExecStart=${helper}
 Nice=0
 EOF
@@ -727,16 +763,26 @@ LOG_TAG="ladder-agent-bbr"
 if [[ ! -f "\${REQUEST}" ]]; then
   exit 0
 fi
+# The path unit uses PathExists=: always consume the request, even when sysctl
+# fails (LXC/OpenVZ, read-only /proc/sys, missing tcp_bbr), otherwise systemd
+# re-triggers this service until the path unit enters the failed state.
+trap 'rm -f "\${REQUEST}"' EXIT
 # 请求内容为 enable 或 disable（忽略首尾空白）；其它内容记录警告并丢弃
 content="\$(tr -d '[:space:]' < "\${REQUEST}")"
 case "\${content}" in
   enable)
-    sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr
+    if ! sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr; then
+      logger -t "\${LOG_TAG}" "启用 BBR 失败：sysctl 写入被拒绝（容器环境或内核不支持 bbr），请求已丢弃"
+      exit 1
+    fi
     printf '%s\n' 'net.core.default_qdisc=fq' 'net.ipv4.tcp_congestion_control=bbr' >"\${CONF}"
     logger -t "\${LOG_TAG}" "已启用 BBR（fq + bbr），持久化到 \${CONF}"
     ;;
   disable)
-    sysctl -w net.ipv4.tcp_congestion_control=cubic
+    if ! sysctl -w net.ipv4.tcp_congestion_control=cubic; then
+      logger -t "\${LOG_TAG}" "关闭 BBR 失败：sysctl 写入被拒绝，请求已丢弃"
+      exit 1
+    fi
     rm -f "\${CONF}"
     logger -t "\${LOG_TAG}" "已恢复 cubic 拥塞控制，删除 \${CONF}"
     ;;
@@ -842,7 +888,7 @@ do_install() {
     fi
     if ! skip_management_tls; then
       if [[ -z "${TLS_CERT_PATH}" || -z "${TLS_KEY_PATH}" || -z "${TLS_CLIENT_CA_PATH}" ]]; then
-        die "检测到不兼容的旧 Agent；请先用 LADDER_ACTION=uninstall LADDER_PURGE=1 全清卸载，再在 Panel 新建节点并执行新的安装命令"
+        die_missing_management_tls
       fi
     fi
   fi
@@ -852,7 +898,7 @@ do_install() {
     fi
     if ! skip_management_tls; then
       if [[ -z "${TLS_CERT_PATH}" || -z "${TLS_KEY_PATH}" || -z "${TLS_CLIENT_CA_PATH}" ]]; then
-        die "检测到不兼容的旧 Agent；请先全清卸载，再在 Panel 新建节点并执行新的安装命令"
+        die_missing_management_tls
       fi
     fi
     if [[ -z "${TOKEN}" && -f "${ENV_FILE}" ]]; then

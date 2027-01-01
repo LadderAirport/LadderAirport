@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -76,5 +77,35 @@ func TestRunnerRetriesFailedCleanup(t *testing.T) {
 	if got.State != "retry_wait" || got.NextRunUnix != now.Add(time.Minute).Unix() ||
 		len(dns.cleaned) != 1 {
 		t.Fatalf("job=%+v cleaned=%v", got, dns.cleaned)
+	}
+}
+
+type permanentErr struct{}
+
+func (permanentErr) Error() string   { return "DNS 账号已禁用" }
+func (permanentErr) Permanent() bool { return true }
+
+func TestRunnerFailsPermanentCleanupWithoutRetry(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	job, err := st.EnqueueAutomationJob(&store.AutomationJob{
+		Type: "dns.cleanup", TargetType: "managed_domain", TargetID: "domain-3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := &fakeDNSService{err: fmt.Errorf("wrapped: %w", permanentErr{})}
+	runner := &Runner{Store: st, DNS: dns, Owner: "test-worker",
+		Now: func() time.Time { return time.Unix(2_000_000_000, 0) }}
+	runner.runOnce(context.Background())
+	got, err := st.GetAutomationJob(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "failed" || got.NextRunUnix != 0 {
+		t.Fatalf("job=%+v", got)
 	}
 }

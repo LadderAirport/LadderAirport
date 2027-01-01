@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -66,6 +67,47 @@ func TestRenderSingboxHasCNRuleSets(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q in:\n%s", want, s)
 		}
+	}
+}
+
+// sing-box 1.13 removed the legacy dns/block special outbounds and 1.14 the
+// legacy DNS server format; current clients reject configs that use them.
+func TestRenderSingboxAvoidsRemovedLegacySchema(t *testing.T) {
+	b, err := RenderSingbox(sampleEndpoints())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		DNS struct {
+			Servers []map[string]any `json:"servers"`
+			Rules   []map[string]any `json:"rules"`
+		} `json:"dns"`
+		Outbounds []map[string]any `json:"outbounds"`
+		Route     map[string]any   `json:"route"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, server := range cfg.DNS.Servers {
+		if _, legacy := server["address"]; legacy {
+			t.Fatalf("legacy DNS server format: %v", server)
+		}
+		if server["type"] == nil {
+			t.Fatalf("DNS server without type: %v", server)
+		}
+	}
+	for _, rule := range cfg.DNS.Rules {
+		if _, legacy := rule["outbound"]; legacy {
+			t.Fatalf("legacy outbound DNS rule: %v", rule)
+		}
+	}
+	for _, ob := range cfg.Outbounds {
+		if ob["type"] == "dns" || ob["type"] == "block" {
+			t.Fatalf("legacy special outbound: %v", ob)
+		}
+	}
+	if cfg.Route["default_domain_resolver"] != "local" {
+		t.Fatalf("default_domain_resolver = %v", cfg.Route["default_domain_resolver"])
 	}
 }
 

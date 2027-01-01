@@ -52,6 +52,15 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Older releases never removed TLS bindings when an inbound was detached;
+	// those rows block certificate/domain deletion and cannot be edited.
+	if _, err := db.Exec(`DELETE FROM node_inbound_tls_bindings
+		WHERE NOT EXISTS (SELECT 1 FROM node_inbounds ni
+			WHERE ni.node_id = node_inbound_tls_bindings.node_id
+			  AND ni.inbound_id = node_inbound_tls_bindings.inbound_id)`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("清理遗留 TLS 绑定失败：%w", err)
+	}
 	if err := s.ensureDefaultSettings(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -702,26 +711,19 @@ func (s *Store) migrate() error {
 		`ALTER TABLE external_sources ADD COLUMN traffic_manual INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE frp_clients ADD COLUMN frp_version TEXT NOT NULL DEFAULT ''`,
 	}
-	for _, stmt := range alters {
-		_, _ = s.db.Exec(stmt) // ignore "duplicate column" on existing DBs
-	}
 	// v0.15.3 stored FRP on the reusable inbound template. Migrate once;
 	// retain unattached and chain-hop templates to avoid discarding settings.
+	// The column ALTERs and the data moves share one transaction: detection
+	// keys off frp_enabled existing, so a crash between them must not leave
+	// the columns committed without the data.
 	if !frpColumnsPresent {
-		if _, err := s.db.Exec(`
-		UPDATE node_inbounds SET frp_enabled = 1,
-			frpc_config = COALESCE((SELECT json_extract(params_json, '$.frpc_config') FROM inbounds WHERE id = node_inbounds.inbound_id), '')
-		WHERE frp_enabled = 0 AND inbound_id IN (
-			SELECT id FROM inbounds WHERE json_valid(params_json) AND json_extract(params_json, '$.frp_enabled') = 1
-		)`); err != nil {
-			return fmt.Errorf("迁移节点 FRP 关联失败：%w", err)
+		if err := s.migrateTemplateFRPToBindings(); err != nil {
+			return err
 		}
-		if _, err := s.db.Exec(`
-		UPDATE inbounds SET params_json = json_remove(params_json, '$.frp_enabled', '$.frpc_config')
-		WHERE json_valid(params_json) AND id IN (SELECT inbound_id FROM node_inbounds)
-			AND id NOT IN (SELECT inbound_id FROM proxy_chain_hops)
-			AND (json_type(params_json, '$.frp_enabled') IS NOT NULL OR json_type(params_json, '$.frpc_config') IS NOT NULL)`); err != nil {
-			return fmt.Errorf("清理旧入站 FRP 参数失败：%w", err)
+	}
+	for _, stmt := range alters {
+		if _, err := s.db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("数据库迁移失败（%s）：%w", stmt, err)
 		}
 	}
 	if err := s.migrateClientSideChains(); err != nil {
@@ -729,8 +731,8 @@ func (s *Store) migrate() error {
 	}
 	// v0.10.0 stored the provider zone in each managed domain and exposed a
 	// temporary test_zone setting. Preserve accounts that already manage one
-	// unambiguous zone; accounts spanning multiple zones must be split by the
-	// operator under the one-account-one-zone model.
+	// unambiguous zone; accounts spanning multiple zones are split below into
+	// one account per zone.
 	if _, err := s.db.Exec(`
 		UPDATE dns_accounts
 		SET zone = (
@@ -745,6 +747,9 @@ func (s *Store) migrate() error {
 				WHERE managed_domains.dns_account_id = dns_accounts.id
 			)`); err != nil {
 		return fmt.Errorf("迁移 DNS 账号区域失败：%w", err)
+	}
+	if err := s.splitMultiZoneDNSAccounts(); err != nil {
+		return err
 	}
 	// HTTP Callback was removed after v0.10.0. Disable any legacy Callback
 	// automation without deleting external DNS records or encrypted account
@@ -761,9 +766,10 @@ func (s *Store) migrate() error {
 		SET enabled = 0,
 			state = 'disabled',
 			last_error = '关联的 HTTP Callback DNS 供应商已停止支持'
-		WHERE dns_account_id IN (
-			SELECT id FROM dns_accounts WHERE provider = 'callback'
-		)`); err != nil {
+		WHERE state <> 'deleting'
+			AND dns_account_id IN (
+				SELECT id FROM dns_accounts WHERE provider = 'callback'
+			)`); err != nil {
 		return fmt.Errorf("停用旧 HTTP Callback 托管域名失败：%w", err)
 	}
 	if _, err := s.db.Exec(`
@@ -1853,14 +1859,33 @@ func (s *Store) ListInbounds() ([]InboundConfig, error) {
 
 // --- Attachments ---
 
-// SetNodeInbounds attaches inbound IDs without NAT overrides (compat helper).
+// SetNodeInbounds replaces the attached inbound set by ID (legacy inbound_ids
+// API). Inbounds that stay attached keep their per-binding settings (public
+// address/port, FRP, egress); only newly attached inbounds start empty.
 func (s *Store) SetNodeInbounds(nodeID string, inboundIDs []string) error {
+	existing, err := s.ListNodeInboundAttachments(nodeID)
+	if err != nil {
+		return err
+	}
+	current := make(map[string]NodeInboundAttachment, len(existing))
+	for _, att := range existing {
+		current[att.ID] = att
+	}
 	bindings := make([]NodeInboundBinding, 0, len(inboundIDs))
 	for _, id := range inboundIDs {
-		if strings.TrimSpace(id) == "" {
+		id = strings.TrimSpace(id)
+		if id == "" {
 			continue
 		}
-		bindings = append(bindings, NodeInboundBinding{InboundID: id})
+		binding := NodeInboundBinding{InboundID: id}
+		if att, ok := current[id]; ok {
+			binding.PublicAddress = att.PublicAddress
+			binding.PublicPort = att.PublicPort
+			binding.FRPEnabled = att.FRPEnabled
+			binding.FRPCConfig = att.FRPCConfig
+			binding.EgressInterface = att.EgressInterface
+		}
+		bindings = append(bindings, binding)
 	}
 	return s.SetNodeInboundBindings(nodeID, bindings)
 }
@@ -1909,6 +1934,14 @@ func (s *Store) SetNodeInboundBindings(nodeID string, bindings []NodeInboundBind
 	}
 	if err := checkChainHopsBound(tx, nodeID); err != nil {
 		return err
+	}
+	// TLS bindings reference (node, inbound) pairs but have no FK to
+	// node_inbounds; drop the ones whose pair was detached so they cannot
+	// block certificate/domain deletion or silently return on re-attach.
+	if _, err := tx.Exec(`DELETE FROM node_inbound_tls_bindings
+		WHERE node_id = ? AND inbound_id NOT IN (
+			SELECT inbound_id FROM node_inbounds WHERE node_id = ?)`, nodeID, nodeID); err != nil {
+		return fmt.Errorf("清理已解除入站的 TLS 绑定失败：%w", err)
 	}
 	return tx.Commit()
 }
@@ -3071,6 +3104,50 @@ func scanExternalSource(row interface {
 }
 
 // --- Proxy chains ---
+
+// migrateTemplateFRPToBindings moves v0.15.3 template-level FRP settings onto
+// node bindings. It adds the binding columns itself so the whole move commits
+// atomically; the generic alters list later sees them as duplicates.
+func (s *Store) migrateTemplateFRPToBindings() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`ALTER TABLE node_inbounds ADD COLUMN frp_enabled INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE node_inbounds ADD COLUMN frpc_config TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("迁移节点 FRP 关联失败：%w", err)
+		}
+	}
+	if _, err := tx.Exec(`
+		UPDATE node_inbounds SET frp_enabled = 1,
+			frpc_config = COALESCE((SELECT json_extract(params_json, '$.frpc_config') FROM inbounds WHERE id = node_inbounds.inbound_id), '')
+		WHERE frp_enabled = 0 AND inbound_id IN (
+			SELECT id FROM inbounds WHERE json_valid(params_json) AND json_extract(params_json, '$.frp_enabled') = 1
+		)`); err != nil {
+		return fmt.Errorf("迁移节点 FRP 关联失败：%w", err)
+	}
+	if _, err := tx.Exec(`
+		UPDATE inbounds SET params_json = json_remove(params_json, '$.frp_enabled', '$.frpc_config')
+		WHERE json_valid(params_json) AND id IN (SELECT inbound_id FROM node_inbounds)
+			AND id NOT IN (SELECT inbound_id FROM proxy_chain_hops)
+			AND (json_type(params_json, '$.frp_enabled') IS NOT NULL OR json_type(params_json, '$.frpc_config') IS NOT NULL)`); err != nil {
+		return fmt.Errorf("清理旧入站 FRP 参数失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("迁移节点 FRP 关联失败：%w", err)
+	}
+	return nil
+}
+
+// isDuplicateColumnError reports the expected error of re-running an
+// ADD COLUMN migration on a database that already has the column.
+func isDuplicateColumnError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate column")
+}
 
 // migrateClientSideChains converts the legacy server-relayed chain schema,
 // where hops owned their node/inbound pair exclusively, to client-side

@@ -13,6 +13,7 @@ import type {
   ManagedDomain,
   ProtocolCertificate,
   NetworkInterface,
+  PortMapping,
 } from '@/api/client'
 
 const TLS_CERT_UNSET = '__unset__'
@@ -40,6 +41,8 @@ export interface NodeInboundsTabProps {
   tlsBusy: string
   editPublic: string
   nodeAddress?: string
+  /** Legacy node-level NAT map; still applied when public_port is unset. */
+  portMappings?: PortMapping[]
   ifaces: NetworkInterface[]
   toggleInbound: (inboundId: string) => void
   updateInboundNAT: (inboundId: string, patch: Partial<InboundNATEdit>) => void
@@ -64,6 +67,7 @@ export function NodeInboundsTab({
   tlsBusy,
   editPublic,
   nodeAddress,
+  portMappings,
   ifaces,
   toggleInbound,
   updateInboundNAT,
@@ -211,7 +215,7 @@ export function NodeInboundsTab({
                           type="number"
                           disabled={busy || inboundsLoading}
                           value={nat?.public_port || ''}
-                          placeholder={listenPort ? String(listenPort) : '同监听口'}
+                          placeholder={listenPort ? String(mapPublicPort(portMappings, listenPort)) : '同监听口'}
                           onChange={(e) =>
                             updateInboundNAT(inb.id, {
                               public_port: Number(e.target.value) || 0,
@@ -228,7 +232,9 @@ export function NodeInboundsTab({
                             String(
                               nat?.public_port && nat.public_port > 0
                                 ? nat.public_port
-                                : listenPort || '—',
+                                : listenPort
+                                  ? mapPublicPort(portMappings, listenPort)
+                                  : '—',
                             )}
                         </code>
                       </div>}
@@ -368,4 +374,14 @@ export function NodeInboundsTab({
       </div>
     </div>
   )
+}
+
+/** Mirrors store.MapPublicPort: legacy node port map, else the listen port. */
+function mapPublicPort(mappings: PortMapping[] | undefined, listenPort: number): number {
+  for (const m of mappings ?? []) {
+    if (m.listen_port === listenPort && m.public_port >= 1 && m.public_port <= 65535) {
+      return m.public_port
+    }
+  }
+  return listenPort
 }

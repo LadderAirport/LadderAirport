@@ -78,36 +78,39 @@ func TestRenderSingboxWithPlanRules(t *testing.T) {
 	for _, item := range rulesRaw {
 		rules = append(rules, item.(map[string]any))
 	}
-	// DNS hijack stays first; then the five enabled plan rules; then defaults.
-	if len(rules) != 1+5+3 {
+	// Sniff + DNS hijack stay first; then the five enabled plan rules; then defaults.
+	if len(rules) != 2+5+3 {
 		t.Fatalf("rules = %v", rules)
 	}
-	if rules[0]["protocol"] != "dns" {
+	if rules[0]["action"] != "sniff" {
 		t.Fatalf("rules[0] = %v", rules[0])
 	}
-	proxy := rules[1]
+	if rules[1]["protocol"] != "dns" || rules[1]["action"] != "hijack-dns" {
+		t.Fatalf("rules[1] = %v", rules[1])
+	}
+	proxy := rules[2]
 	if proxy["action"] != "route" || proxy["outbound"] != "proxy" {
 		t.Fatalf("proxy rule = %v", proxy)
 	}
 	if domains := proxy["domain"].([]any); len(domains) != 1 || domains[0] != "www.corp.example" {
 		t.Fatalf("proxy rule = %v", proxy)
 	}
-	direct := rules[2]
+	direct := rules[3]
 	if direct["action"] != "route" || direct["outbound"] != "direct" {
 		t.Fatalf("direct rule = %v", direct)
 	}
-	block := rules[3]
+	block := rules[4]
 	if block["action"] != "reject" {
 		t.Fatalf("block rule = %v", block)
 	}
 	if _, hasOutbound := block["outbound"]; hasOutbound {
 		t.Fatalf("reject rule must not carry outbound: %v", block)
 	}
-	cidr := rules[4]
+	cidr := rules[5]
 	if values := cidr["ip_cidr"].([]any); len(values) != 1 || values[0] != "203.0.113.0/24" {
 		t.Fatalf("cidr rule = %v", cidr)
 	}
-	proc := rules[5]
+	proc := rules[6]
 	if values := proc["process_name"].([]any); len(values) != 1 || values[0] != "telegram" {
 		t.Fatalf("process rule = %v", proc)
 	}
@@ -115,8 +118,8 @@ func TestRenderSingboxWithPlanRules(t *testing.T) {
 		t.Fatalf("process rule = %v", proc)
 	}
 	// Tail: private/CN direct rules preserved after plan rules.
-	if rules[6]["ip_is_private"] != true {
-		t.Fatalf("rules[6] = %v", rules[6])
+	if rules[7]["ip_is_private"] != true {
+		t.Fatalf("rules[7] = %v", rules[7])
 	}
 	for _, rule := range rules {
 		if domains, ok := rule["domain"].([]any); ok {

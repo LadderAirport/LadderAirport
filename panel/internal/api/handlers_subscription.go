@@ -80,8 +80,51 @@ type createSubBody struct {
 	ChainIDs           []string                        `json:"chain_ids"`
 	IncludeAllChains   *bool                           `json:"include_all_chains"`
 	ExternalSourceIDs  []string                        `json:"external_source_ids"`
+	RoutePlanID        string                          `json:"route_plan_id"`
 	UserID             string                          `json:"user_id"`
 	Enabled            *bool                           `json:"enabled"`
+}
+
+// normalizeSubscriptionInboundIDs trims, drops empty entries and dedupes a
+// legacy inbound_ids list. A non-empty list that only held blanks is an error:
+// otherwise it would silently collapse to the legacy "all inbounds" meaning.
+func normalizeSubscriptionInboundIDs(ids []string) ([]string, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(ids) > 0 && len(out) == 0 {
+		return nil, fmt.Errorf("入站 ID 不能为空")
+	}
+	return out, nil
+}
+
+// validateSubscriptionRoutePlan checks an optional route plan binding.
+func (s *Server) validateSubscriptionRoutePlan(planID string) (string, int, error) {
+	planID = strings.TrimSpace(planID)
+	if planID == "" {
+		return "", 0, nil
+	}
+	plan, err := s.Store.GetRoutePlan(planID)
+	if err != nil {
+		if isNotFound(err) {
+			return "", http.StatusBadRequest, fmt.Errorf("路由计划不存在：%s", planID)
+		}
+		return "", http.StatusInternalServerError, err
+	}
+	if plan.Scope != "subscription" {
+		return "", http.StatusBadRequest, fmt.Errorf("只能绑定订阅级路由计划（scope=subscription）")
+	}
+	return planID, 0, nil
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -105,26 +148,37 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		enabled = *body.Enabled
 	}
 	nodeInbounds := store.NormalizeSubscriptionNodeInbounds(body.NodeInbounds)
-	inboundIDs := body.InboundIDs
-	if len(nodeInbounds) > 0 {
+	inboundIDs, err := normalizeSubscriptionInboundIDs(body.InboundIDs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(nodeInbounds) > 0 || inboundIDs == nil {
 		inboundIDs = []string{}
 	}
-	// Backward compatibility: legacy clients use an empty inbound_ids array for
-	// "all local inbounds". New clients send include_all_inbounds explicitly and
-	// specify node_inbounds (protocol + machine pairs) for custom selection.
-	includeAll := len(inboundIDs) == 0 && len(nodeInbounds) == 0
+	// Backward compatibility: legacy clients send an empty (or no) inbound_ids
+	// array for "all local inbounds". node_inbounds never had that meaning, so
+	// an explicit empty node_inbounds selects nothing. New clients send
+	// include_all_inbounds explicitly.
+	includeAll := len(inboundIDs) == 0 && body.NodeInbounds == nil
 	if body.IncludeAllInbounds != nil {
 		includeAll = *body.IncludeAllInbounds
 	}
-	settings, _ := s.Store.GetSettings()
-	migrated := settings != nil && settings.ChainSubscriptionMigrated
-	includeStandalone := !migrated
+	// Fixed defaults: standalone endpoints on, chains only when selected. The
+	// chain_subscription_migrated setting is no longer consulted so API
+	// behaviour does not depend on the install's upgrade history.
+	includeStandalone := true
 	if body.IncludeStandalone != nil {
 		includeStandalone = *body.IncludeStandalone
 	}
-	includeAllChains := migrated
+	includeAllChains := false
 	if body.IncludeAllChains != nil {
 		includeAllChains = *body.IncludeAllChains
+	}
+	routePlanID, status, err := s.validateSubscriptionRoutePlan(body.RoutePlanID)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
 	}
 	userID, err := s.validateSubscriptionUser(body.UserID)
 	if err != nil {
@@ -142,6 +196,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		IncludeStandalone:  includeStandalone,
 		ChainIDs:           body.ChainIDs,
 		IncludeAllChains:   includeAllChains,
+		RoutePlanID:        routePlanID,
 		Enabled:            enabled,
 	}
 	if err := s.Store.CreateSubscription(sub); err != nil {
@@ -206,20 +261,29 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 	if body.Format != nil {
 		existing.Format = strings.ToLower(strings.TrimSpace(*body.Format))
 	}
-	if body.NodeInbounds != nil {
-		existing.NodeInbounds = store.NormalizeSubscriptionNodeInbounds(body.NodeInbounds)
-		if len(existing.NodeInbounds) > 0 {
-			existing.InboundIDs = []string{}
-		}
-		if body.IncludeAllInbounds == nil && body.InboundIDs == nil {
-			existing.IncludeAllInbounds = len(existing.NodeInbounds) == 0
-		}
+	legacyIDs, err := normalizeSubscriptionInboundIDs(body.InboundIDs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	if body.InboundIDs != nil && len(existing.NodeInbounds) == 0 {
-		existing.InboundIDs = body.InboundIDs
-		if body.IncludeAllInbounds == nil && body.NodeInbounds == nil {
-			// Preserve legacy update semantics: [] meant all, a non-empty list meant selected.
-			existing.IncludeAllInbounds = len(body.InboundIDs) == 0
+	nodeInbounds := store.NormalizeSubscriptionNodeInbounds(body.NodeInbounds)
+	switch {
+	case body.NodeInbounds != nil && (len(nodeInbounds) > 0 || len(legacyIDs) == 0):
+		// node_inbounds replaces any legacy selection. An explicit empty list
+		// selects nothing (it never meant "all").
+		existing.NodeInbounds = nodeInbounds
+		existing.InboundIDs = []string{}
+		if body.IncludeAllInbounds == nil {
+			existing.IncludeAllInbounds = false
+		}
+	case body.InboundIDs != nil:
+		// Legacy inbound-only selection replaces node_inbounds too; previously
+		// it was silently ignored once node_inbounds existed.
+		existing.InboundIDs = legacyIDs
+		existing.NodeInbounds = []store.SubscriptionNodeInbound{}
+		if body.IncludeAllInbounds == nil {
+			// Legacy update semantics: [] meant all, a non-empty list meant selected.
+			existing.IncludeAllInbounds = len(legacyIDs) == 0
 		}
 	}
 	if body.IncludeAllInbounds != nil {
@@ -229,9 +293,11 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		existing.IncludeStandalone = *body.IncludeStandalone
 	}
 	if body.ChainIDs != nil {
+		// An explicit chain list (even empty) is a specific selection; chains
+		// never had an "empty means all" legacy meaning.
 		existing.ChainIDs = body.ChainIDs
 		if body.IncludeAllChains == nil {
-			existing.IncludeAllChains = len(body.ChainIDs) == 0
+			existing.IncludeAllChains = false
 		}
 	}
 	if body.IncludeAllChains != nil {
@@ -241,21 +307,10 @@ func (s *Server) handleUpdateSubscription(w http.ResponseWriter, r *http.Request
 		existing.Enabled = *body.Enabled
 	}
 	if body.RoutePlanID != nil {
-		planID := strings.TrimSpace(*body.RoutePlanID)
-		if planID != "" {
-			plan, err := s.Store.GetRoutePlan(planID)
-			if err != nil {
-				if isNotFound(err) {
-					writeError(w, http.StatusBadRequest, fmt.Sprintf("路由计划不存在：%s", planID))
-					return
-				}
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			if plan.Scope != "subscription" {
-				writeError(w, http.StatusBadRequest, "只能绑定订阅级路由计划（scope=subscription）")
-				return
-			}
+		planID, status, err := s.validateSubscriptionRoutePlan(*body.RoutePlanID)
+		if err != nil {
+			writeError(w, status, err.Error())
+			return
 		}
 		existing.RoutePlanID = planID
 	}
@@ -315,7 +370,7 @@ func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request
 
 func detectFormat(r *http.Request) string {
 	if r == nil {
-		return "v2ray"
+		return ""
 	}
 	q := r.URL.Query()
 	// 1. Explicit query parameter check: format, flag, target
@@ -362,7 +417,24 @@ func detectFormat(r *http.Request) string {
 		}
 	}
 
-	// 3. Fallback format
+	// 3. No explicit signal: the caller falls back to the stored format.
+	return ""
+}
+
+// subscriptionFormat picks the render format: explicit query / User-Agent
+// signals first, then the subscription's stored format, then v2ray links.
+func subscriptionFormat(r *http.Request, sub *store.Subscription) string {
+	if f := detectFormat(r); f != "" {
+		return f
+	}
+	if sub != nil {
+		switch strings.ToLower(strings.TrimSpace(sub.Format)) {
+		case "clash", "mihomo", "clashmeta":
+			return "clash"
+		case "singbox", "sing-box":
+			return "singbox"
+		}
+	}
 	return "v2ray"
 }
 
@@ -398,7 +470,7 @@ func (s *Server) handlePreviewSubscription(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	format := detectFormat(r)
+	format := subscriptionFormat(r, sub)
 	useDomain := parseUseDomain(r)
 	body, ctype, err := s.renderSubscription(r.Context(), sub, format, useDomain)
 	if err != nil {
@@ -438,7 +510,7 @@ func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	format := detectFormat(r)
+	format := subscriptionFormat(r, sub)
 	useDomain := parseUseDomain(r)
 	body, ctype, err := s.renderSubscription(r.Context(), sub, format, useDomain)
 	if err != nil {
@@ -499,20 +571,31 @@ func (s *Server) renderSubscription(ctx context.Context, sub *store.Subscription
 			if err != nil {
 				return nil, "", err
 			}
+			// Host priority matches ResolveHopEndpoint: FRP server → managed
+			// TLS hostname → binding public_address → node-derived host. Node
+			// domain rewrites only apply to node-derived hosts; an explicit FRP
+			// or binding address pairs with its own port and must stay intact.
+			source := local[i].AddressSource
+			nodeAddress := strings.TrimSpace(local[i].Node.Address)
 			if managed && hostname != "" {
 				verify := false
 				local[i].Inbound = resolved
 				local[i].Params = resolved.Params
-				if useDomain {
-					local[i].Server = hostname
-				} else if local[i].Node.Address != "" {
-					local[i].Server = strings.TrimSpace(local[i].Node.Address)
-				}
 				local[i].TLSSkipVerify = &verify
+				switch {
+				case source == subscription.AddressSourceFRP:
+				case useDomain:
+					local[i].Server = hostname
+				case source == subscription.AddressSourceBinding:
+				case subscription.IsDomainHost(local[i].Server) && nodeAddress != "":
+					local[i].Server = nodeAddress
+				}
+			} else if source != subscription.AddressSourceNode {
+				// Explicit FRP / binding address: leave untouched.
 			} else if useDomain && boundDomain != "" && !subscription.IsDomainHost(local[i].Server) {
 				local[i].Server = boundDomain
-			} else if !useDomain && subscription.IsDomainHost(local[i].Server) && local[i].Node.Address != "" {
-				local[i].Server = strings.TrimSpace(local[i].Node.Address)
+			} else if !useDomain && subscription.IsDomainHost(local[i].Server) && nodeAddress != "" {
+				local[i].Server = nodeAddress
 			}
 		}
 	}

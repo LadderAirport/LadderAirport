@@ -140,6 +140,23 @@ func Compare(a, b V) int {
 	return comparePre(a.Pre, b.Pre)
 }
 
+// CoreAtLeast reports whether v's major.minor.patch is at least the given
+// release, ignoring any prerelease or git-describe suffix. Use it for feature
+// gates: 1.13.0-beta.1 already ships the 1.13 schema even though semver orders
+// it below 1.13.0. Invalid versions return false.
+func CoreAtLeast(v V, major, minor, patch int) bool {
+	if !v.Valid {
+		return false
+	}
+	if v.Major != major {
+		return v.Major > major
+	}
+	if v.Minor != minor {
+		return v.Minor > minor
+	}
+	return v.Patch >= patch
+}
+
 func cmpInt(a, b int) int {
 	if a < b {
 		return -1

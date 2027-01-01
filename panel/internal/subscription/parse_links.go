@@ -79,14 +79,18 @@ func parseSSURI(raw string) (ProxyEndpoint, error) {
 	var port int
 
 	if u.User != nil {
-		// SIP002 userinfo may be base64(method:password) or method:password
-		userinfo := u.User.String()
-		if decoded, ok := decodeBase64Loose(userinfo); ok && strings.Contains(string(decoded), ":") {
-			userinfo = string(decoded)
-		}
-		method, password, _ = strings.Cut(userinfo, ":")
-		if p, err := url.QueryUnescape(password); err == nil {
-			password = p
+		// SIP002 userinfo is either percent-encoded method:password or
+		// base64(method:password). Use the URL package's userinfo decoding:
+		// query unescaping would turn "+" (common in SS-2022 base64 keys)
+		// into a space.
+		if pw, ok := u.User.Password(); ok {
+			method, password = u.User.Username(), pw
+		} else {
+			userinfo := u.User.Username()
+			if decoded, ok := decodeBase64Loose(userinfo); ok && strings.Contains(string(decoded), ":") {
+				userinfo = string(decoded)
+			}
+			method, password, _ = strings.Cut(userinfo, ":")
 		}
 		host = u.Hostname()
 		port, _ = strconv.Atoi(u.Port())

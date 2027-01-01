@@ -84,3 +84,27 @@ func TestIsOutdated(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreAtLeast(t *testing.T) {
+	cases := []struct {
+		v    string
+		want bool
+	}{
+		{"1.13.0", true},
+		{"1.13.0-beta.1", true},
+		{"1.13.0-3-gabc", true},
+		{"1.12.99", false},
+		{"2.0.0", true},
+		{"1.14.0-alpha", true},
+		{"", false},
+		{"dev", false},
+	}
+	for _, c := range cases {
+		if got := CoreAtLeast(Parse(c.v), 1, 13, 0); got != c.want {
+			t.Errorf("CoreAtLeast(%q) = %v, want %v", c.v, got, c.want)
+		}
+	}
+	if CoreAtLeast(Parse("1.13.0"), 1, 13, 1) {
+		t.Error("patch gate")
+	}
+}

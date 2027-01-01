@@ -2,8 +2,15 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 )
+
+// ErrManagedDomainNotFound is wrapped by managed-domain lookups so background
+// jobs can tell a deleted target from a transient failure.
+var ErrManagedDomainNotFound = errors.New("托管域名不存在")
 
 const dnsAccountCols = `id, name, provider, zone, credentials_ciphertext, settings_json,
 	enabled, last_test_unix, last_test_error, created_at_unix, updated_at_unix`
@@ -307,7 +314,7 @@ func (s *Store) UpdateManagedDomain(domain *ManagedDomain) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("托管域名不存在：%s", domain.ID)
+		return fmt.Errorf("%w：%s", ErrManagedDomainNotFound, domain.ID)
 	}
 	return nil
 }
@@ -336,7 +343,7 @@ func (s *Store) GetManagedDomain(id string) (*ManagedDomain, error) {
 		`SELECT `+managedDomainCols+` FROM managed_domains WHERE id = ?`, id,
 	))
 	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("托管域名不存在：%s", id)
+		return nil, fmt.Errorf("%w：%s", ErrManagedDomainNotFound, id)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("读取托管域名失败：%w", err)
@@ -421,7 +428,7 @@ func (s *Store) DeleteManagedDomain(id string) error {
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return fmt.Errorf("托管域名不存在：%s", id)
+		return fmt.Errorf("%w：%s", ErrManagedDomainNotFound, id)
 	}
 	return nil
 }
@@ -438,4 +445,142 @@ func (s *Store) ManagedDomainTLSUsage(id string) (certificates, bindings int, er
 		return 0, 0, fmt.Errorf("检查托管域名 TLS 引用失败：%w", err)
 	}
 	return certificates, bindings, nil
+}
+
+// ScheduleManagedDomainRetry persists only the reconcile scheduling columns.
+// It deliberately skips zone validation so a domain whose full row cannot be
+// written (for example, one left inconsistent by an old release) still backs
+// off instead of being picked up again on every runner tick.
+func (s *Store) ScheduleManagedDomainRetry(id, state string, retryCount int, nextUnix int64, lastError string) error {
+	res, err := s.db.Exec(`
+		UPDATE managed_domains SET state = ?, retry_count = ?, next_reconcile_unix = ?,
+			last_error = ?, updated_at_unix = ?
+		WHERE id = ?`,
+		state, retryCount, nextUnix, lastError, nowUnix(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("更新托管域名重试计划失败：%w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w：%s", ErrManagedDomainNotFound, id)
+	}
+	return nil
+}
+
+// splitMultiZoneDNSAccounts repairs v0.10.0 accounts whose managed domains
+// span several zones. Under the one-account-one-zone model such accounts keep
+// an empty zone and every write to them or their domains fails. The zone with the
+// most domains stays on the original account (so its credentials, which are
+// encrypted with the account ID as associated data, remain valid). Every other
+// zone moves to a new disabled account without credentials; the operator
+// re-enters credentials and enables it.
+func (s *Store) splitMultiZoneDNSAccounts() error {
+	type zoneCount struct {
+		zone  string
+		count int
+	}
+	rows, err := s.db.Query(`
+		SELECT a.id, d.zone, COUNT(*)
+		FROM dns_accounts a JOIN managed_domains d ON d.dns_account_id = a.id
+		WHERE a.zone = ''
+			AND 1 < (
+				SELECT COUNT(DISTINCT zone) FROM managed_domains
+				WHERE managed_domains.dns_account_id = a.id
+			)
+		GROUP BY a.id, d.zone`)
+	if err != nil {
+		return fmt.Errorf("检查旧版多区域 DNS 账号失败：%w", err)
+	}
+	byAccount := map[string][]zoneCount{}
+	var accountIDs []string
+	for rows.Next() {
+		var id string
+		var zc zoneCount
+		if err := rows.Scan(&id, &zc.zone, &zc.count); err != nil {
+			rows.Close()
+			return fmt.Errorf("读取旧版多区域 DNS 账号失败：%w", err)
+		}
+		if _, ok := byAccount[id]; !ok {
+			accountIDs = append(accountIDs, id)
+		}
+		byAccount[id] = append(byAccount[id], zc)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("读取旧版多区域 DNS 账号失败：%w", err)
+	}
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("拆分旧版多区域 DNS 账号失败：%w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := nowUnix()
+	for _, id := range accountIDs {
+		zones := byAccount[id]
+		sort.Slice(zones, func(i, j int) bool {
+			if zones[i].count != zones[j].count {
+				return zones[i].count > zones[j].count
+			}
+			return zones[i].zone < zones[j].zone
+		})
+		var name, provider, settingsJSON string
+		if err := tx.QueryRow(
+			`SELECT name, provider, settings_json FROM dns_accounts WHERE id = ?`, id,
+		).Scan(&name, &provider, &settingsJSON); err != nil {
+			return fmt.Errorf("读取旧版多区域 DNS 账号失败：%w", err)
+		}
+		if _, err := tx.Exec(
+			`UPDATE dns_accounts SET zone = ?, updated_at_unix = ? WHERE id = ?`,
+			zones[0].zone, now, id,
+		); err != nil {
+			return fmt.Errorf("拆分旧版多区域 DNS 账号失败：%w", err)
+		}
+		for _, zc := range zones[1:] {
+			newName, err := uniqueDNSAccountName(tx, name+" ("+zc.zone+")")
+			if err != nil {
+				return err
+			}
+			newAccountID := newID()
+			if _, err := tx.Exec(`
+				INSERT INTO dns_accounts (
+					id, name, provider, zone, credentials_ciphertext, settings_json, enabled,
+					last_test_unix, last_test_error, created_at_unix, updated_at_unix
+				) VALUES (?, ?, ?, ?, '', ?, 0, 0, ?, ?, ?)`,
+				newAccountID, newName, provider, zc.zone, settingsJSON,
+				"从旧版多区域账号「"+name+"」拆分而来，请重新填写凭据后启用",
+				now, now,
+			); err != nil {
+				return fmt.Errorf("拆分旧版多区域 DNS 账号失败：%w", err)
+			}
+			if _, err := tx.Exec(`
+				UPDATE managed_domains SET dns_account_id = ?, updated_at_unix = ?
+				WHERE dns_account_id = ? AND zone = ?`,
+				newAccountID, now, id, zc.zone,
+			); err != nil {
+				return fmt.Errorf("迁移托管域名到拆分后的 DNS 账号失败：%w", err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("拆分旧版多区域 DNS 账号失败：%w", err)
+	}
+	return nil
+}
+
+func uniqueDNSAccountName(tx *sql.Tx, base string) (string, error) {
+	candidate := base
+	for i := 2; ; i++ {
+		var exists int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM dns_accounts WHERE name = ? COLLATE NOCASE`, candidate,
+		).Scan(&exists); err != nil {
+			return "", fmt.Errorf("检查 DNS 账号名称失败：%w", err)
+		}
+		if exists == 0 {
+			return candidate, nil
+		}
+		candidate = strings.TrimSpace(base) + fmt.Sprintf(" #%d", i)
+	}
 }

@@ -252,7 +252,7 @@ export function NodeFRPSTab({
             <span className="block text-[10px] uppercase tracking-wider text-success">安全策略</span>
             <span className="mt-1 flex items-center gap-1.5 text-sm text-success-foreground font-medium">
               <ShieldCheck className="h-3.5 w-3.5" />
-              随机令牌 · {frpsDraft.tls_force ? '强制 TLS' : '可选 TLS'}
+              随机令牌 · 强制 TLS
             </span>
           </div>
         </div>
@@ -445,15 +445,11 @@ export function NodeFRPSTab({
             </div>
 
             <div className="flex items-center gap-3 pt-2 border-t border-border">
-              <Checkbox
-                id="frps-tls-force"
-                checked={frpsDraft.tls_force}
-                disabled={busy}
-                onCheckedChange={(checked) => updateFRPSDraft({ tls_force: Boolean(checked) })}
-              />
+              {/* Panel and Agent both reject tls_force=false; plaintext frpc is unsupported. */}
+              <Checkbox id="frps-tls-force" checked disabled />
               <div>
-                <Label htmlFor="frps-tls-force" className="cursor-pointer text-foreground">强制客户端使用 TLS 加密连接 (tls_force)</Label>
-                <p className="text-xs text-muted-foreground">勾选时，未开启 TLS 的 frpc 客户端将被拒绝连接；取消勾选可兼容旧版明文 frpc。</p>
+                <Label htmlFor="frps-tls-force" className="text-foreground">强制客户端使用 TLS 加密连接 (tls_force)</Label>
+                <p className="text-xs text-muted-foreground">始终启用：未开启 TLS 的 frpc 客户端将被拒绝连接，不支持明文 frpc。</p>
               </div>
             </div>
 

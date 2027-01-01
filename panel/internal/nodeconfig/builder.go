@@ -457,7 +457,10 @@ func applyManagedTLSBinding(
 		certificate.ManagedDomainID != domain.ID {
 		return inbound, "", false, fmt.Errorf("入站 %s 的托管 TLS 绑定归属不一致", inbound.Name)
 	}
-	if (certificate.Status != "active" && certificate.Status != "deploying") ||
+	// Renewal (authorizing/installing) and retry_wait keep serving the last
+	// installed certificate; only a certificate that was never installed is
+	// unusable. Deploying switches to the candidate files below.
+	if certificate.Status == "pending" ||
 		certificate.ActiveCertPath == "" || certificate.ActiveKeyPath == "" {
 		return inbound, "", false, fmt.Errorf("入站 %s 的托管证书尚未就绪", inbound.Name)
 	}

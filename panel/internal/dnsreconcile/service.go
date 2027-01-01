@@ -4,7 +4,9 @@ package dnsreconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"slices"
 	"strings"
@@ -17,6 +19,22 @@ import (
 )
 
 const reconcileInterval = 5 * time.Minute
+
+// PermanentError marks a failure that retrying cannot fix (for example, the
+// DNS account is disabled or its provider was removed). The automation runner
+// marks such jobs failed instead of retrying them forever.
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string   { return e.Err.Error() }
+func (e *PermanentError) Unwrap() error   { return e.Err }
+func (e *PermanentError) Permanent() bool { return true }
+
+func permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &PermanentError{Err: err}
+}
 
 type Agent interface {
 	Close() error
@@ -75,7 +93,17 @@ func (s *Service) Reconcile(ctx context.Context, domainID string) error {
 		domain.RetryCount++
 		domain.NextReconcileUnix = now.Add(retryDelay(domain.RetryCount)).Unix()
 		domain.LastError = err.Error()
-		_ = s.Store.UpdateManagedDomain(domain)
+		if writeErr := s.Store.UpdateManagedDomain(domain); writeErr != nil {
+			log.Printf("保存托管域名 %s 同步状态失败：%v", domain.FQDN, writeErr)
+			// Fall back to the scheduling columns only, so the runner backs
+			// off instead of re-queuing the domain on every tick.
+			if retryErr := s.Store.ScheduleManagedDomainRetry(
+				domain.ID, domain.State, domain.RetryCount, domain.NextReconcileUnix,
+				domain.LastError+"；"+writeErr.Error(),
+			); retryErr != nil {
+				log.Printf("保存托管域名 %s 重试计划失败：%v", domain.FQDN, retryErr)
+			}
+		}
 		return err
 	}
 	domain.State = "ready"
@@ -91,6 +119,11 @@ func (s *Service) Reconcile(ctx context.Context, domainID string) error {
 // last reconcile, cleanup leaves that record untouched.
 func (s *Service) Cleanup(ctx context.Context, domainID string) error {
 	domain, err := s.Store.GetManagedDomain(domainID)
+	if errors.Is(err, store.ErrManagedDomainNotFound) {
+		// Already removed (for example, deleted locally with
+		// delete_records=false); nothing left to clean up.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -103,6 +136,12 @@ func (s *Service) Cleanup(ctx context.Context, domainID string) error {
 	}
 	provider, credentials, err := s.providerForDomain(domain)
 	if err != nil {
+		var unusable *accountUnusableError
+		if errors.As(err, &unusable) {
+			return permanent(fmt.Errorf(
+				"%w；可修复 DNS 账号后重新删除，或使用 delete_records=false 仅删除 Panel 中的记录", err,
+			))
+		}
 		return err
 	}
 	zone := dnsprovider.Zone{Name: domain.Zone}
@@ -238,11 +277,14 @@ func (s *Service) providerForDomain(domain *store.ManagedDomain) (dnsprovider.Pr
 		return nil, nil, err
 	}
 	if !account.Enabled {
-		return nil, nil, fmt.Errorf("DNS 账号已禁用")
+		return nil, nil, &accountUnusableError{fmt.Errorf("DNS 账号已禁用")}
+	}
+	if account.CredentialsCiphertext == "" {
+		return nil, nil, &accountUnusableError{fmt.Errorf("DNS 账号没有可用凭据")}
 	}
 	credentials, err := decryptCredentials(s.Secrets, account)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &accountUnusableError{err}
 	}
 	provider, err := s.Providers.New(account.Provider, dnsprovider.Config{
 		Credentials: credentials, Settings: account.Settings,
@@ -250,10 +292,18 @@ func (s *Service) providerForDomain(domain *store.ManagedDomain) (dnsprovider.Pr
 		HTTPTimeout: s.timeout(),
 	})
 	if err != nil {
-		return nil, nil, secretstoreError(err, credentials)
+		return nil, nil, &accountUnusableError{secretstoreError(err, credentials)}
 	}
 	return provider, credentials, nil
 }
+
+// accountUnusableError reports that the DNS account itself cannot be used
+// (disabled, missing credentials, or an unsupported provider), as opposed to a
+// transient provider failure.
+type accountUnusableError struct{ err error }
+
+func (e *accountUnusableError) Error() string { return e.err.Error() }
+func (e *accountUnusableError) Unwrap() error { return e.err }
 
 func reconcileRecord(
 	ctx context.Context,

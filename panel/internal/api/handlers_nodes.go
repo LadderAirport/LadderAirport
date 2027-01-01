@@ -463,8 +463,10 @@ func (s *Server) handleSetNodeInbounds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bindings := body.Bindings
-	if bindings == nil {
-		// legacy: inbound_ids only
+	legacyIDs := bindings == nil
+	if legacyIDs {
+		// legacy: inbound_ids only. Validation below only needs the IDs; the
+		// store keeps per-binding settings of inbounds that stay attached.
 		if body.InboundIDs == nil {
 			body.InboundIDs = []string{}
 		}
@@ -491,7 +493,13 @@ func (s *Server) handleSetNodeInbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.Store.SetNodeInboundBindings(id, bindings); err != nil {
+	var setErr error
+	if legacyIDs {
+		setErr = s.Store.SetNodeInbounds(id, body.InboundIDs)
+	} else {
+		setErr = s.Store.SetNodeInboundBindings(id, bindings)
+	}
+	if err := setErr; err != nil {
 		if isNotFound(err) {
 			writeError(w, http.StatusNotFound, err.Error())
 			return

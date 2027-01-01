@@ -374,3 +374,44 @@ func TestAgentPublicFallbackRejectsPrivateControlAddress(t *testing.T) {
 		t.Fatalf("domain = %+v", got)
 	}
 }
+
+func TestCleanupIsPermanentForUnusableAccountAndNoopWhenGone(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	node := &store.Node{Name: "edge", Address: "192.0.2.10", GRPCPort: 50051, Status: "unknown"}
+	if err := st.CreateNode(node); err != nil {
+		t.Fatal(err)
+	}
+	account := &store.DNSAccount{
+		ID: "account", Name: "legacy", Provider: "callback", Zone: "example.com",
+		CredentialsCiphertext: "v1.encrypted", Settings: map[string]any{}, Enabled: false,
+	}
+	if err := st.CreateDNSAccount(account); err != nil {
+		t.Fatal(err)
+	}
+	domain := &store.ManagedDomain{
+		NodeID: node.ID, DNSAccountID: account.ID, Zone: "example.com",
+		FQDN: "edge.example.com", RecordMode: "a", AddressSource: "manual",
+		ManualIPv4: "192.0.2.10", DesiredIPv4: "192.0.2.10",
+		CreatedAByPanel: true, TTL: 300, Enabled: false, State: "deleting",
+	}
+	if err := st.CreateManagedDomain(domain); err != nil {
+		t.Fatal(err)
+	}
+	secrets, _ := secretstore.New(bytes.Repeat([]byte{9}, 32))
+	service := &Service{Store: st, Secrets: secrets, Providers: dnsprovider.NewRegistry()}
+	err = service.Cleanup(context.Background(), domain.ID)
+	var perm interface{ Permanent() bool }
+	if err == nil || !errors.As(err, &perm) || !strings.Contains(err.Error(), "delete_records=false") {
+		t.Fatalf("Cleanup error = %v", err)
+	}
+	if err := st.DeleteManagedDomain(domain.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Cleanup(context.Background(), domain.ID); err != nil {
+		t.Fatalf("cleanup of a removed domain must be a no-op, got %v", err)
+	}
+}

@@ -216,6 +216,17 @@ func TestBuildOverlaysManagedTLSWithoutMutatingGlobalInbound(t *testing.T) {
 		endpoint.Params["server_name"] != "edge.example.com" {
 		t.Fatalf("managed chain endpoint = %+v", endpoint)
 	}
+	// A renewal in progress or a failed renewal keeps serving the installed
+	// certificate instead of breaking node configs and subscriptions.
+	for _, status := range []string{"authorizing", "installing", "retry_wait"} {
+		certificate.Status = status
+		if err := st.UpdateProtocolCertificate(certificate); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Builder{Store: st}).Build(node.ID); err != nil {
+			t.Fatalf("status %s: %v", status, err)
+		}
+	}
 }
 
 func TestResolveManagedTLSIndexedMatchesPerNodeLookup(t *testing.T) {

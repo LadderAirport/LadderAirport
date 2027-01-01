@@ -124,6 +124,13 @@ type SubscriptionEditor = {
   sourceIds: Set<string>
   routePlanId: string
   userId: string
+  /**
+   * Legacy inbound-only selection ("this inbound on every node, including
+   * nodes attached later"). Kept as-is on save unless the user changes the
+   * machine+protocol selection, which converts it to explicit node_inbounds.
+   */
+  legacyInboundIds: string[]
+  legacyKeysSnapshot: string
 }
 
 type TrafficUnit = 'MB' | 'GB' | 'TB'
@@ -159,6 +166,8 @@ const EMPTY_SUB_EDITOR: SubscriptionEditor = {
   sourceIds: new Set(),
   routePlanId: '',
   userId: '',
+  legacyInboundIds: [],
+  legacyKeysSnapshot: '',
 }
 
 const EMPTY_SOURCE_EDITOR: SourceEditor = {
@@ -381,6 +390,8 @@ export default function Subscriptions() {
       sourceIds: new Set(subscription.external_source_ids ?? []),
       routePlanId: subscription.route_plan_id ?? '',
       userId: subscription.user_id ?? '',
+      legacyInboundIds: nodeInbounds.length === 0 ? legacyInboundIds : [],
+      legacyKeysSnapshot: nodeInbounds.length === 0 ? nodeInboundKeysSignature(keys) : '',
     })
   }
 
@@ -452,8 +463,13 @@ export default function Subscriptions() {
       setEditorError('至少选择一个代理链、本地节点与协议或外部源')
       return
     }
+    const keepLegacy =
+      subEditor.localMode === 'custom' &&
+      subEditor.legacyInboundIds.length > 0 &&
+      nodeInboundKeysSignature(subEditor.nodeInboundKeys) === subEditor.legacyKeysSnapshot
     if (
       subEditor.localMode === 'custom' &&
+      !keepLegacy &&
       subEditor.nodeInboundKeys.size === 0
     ) {
       setEditorError('请至少选择一个指定机器+协议；仅使用外部源时请选择“不包含本地”')
@@ -462,15 +478,20 @@ export default function Subscriptions() {
 
     if (!beginSaving()) return
     setEditorError('')
+    const selection = keepLegacy
+      ? { inbound_ids: subEditor.legacyInboundIds }
+      : {
+          inbound_ids: [],
+          node_inbounds:
+            subEditor.localMode === 'custom'
+              ? parseNodeInboundKeys(subEditor.nodeInboundKeys)
+              : [],
+        }
     const body = {
       name,
       enabled: subEditor.enabled,
       include_all_inbounds: subEditor.localMode === 'all',
-      inbound_ids: [],
-      node_inbounds:
-        subEditor.localMode === 'custom'
-          ? parseNodeInboundKeys(subEditor.nodeInboundKeys)
-          : [],
+      ...selection,
       include_standalone: subEditor.localMode !== 'none',
       include_all_chains: subEditor.includeAllChains,
       chain_ids: subEditor.includeAllChains ? [] : Array.from(subEditor.chainIds),
@@ -1412,6 +1433,11 @@ export default function Subscriptions() {
 
               {subEditor.localMode === 'custom' && (
                 <div className="space-y-2 mt-2">
+                  {subEditor.legacyInboundIds.length > 0 && (
+                    <p className="text-[11px] text-muted-foreground">
+                      此订阅使用旧版“按协议”选择：所选协议在所有机器上生效（包括之后新关联的机器）。不修改勾选即保持该行为；修改勾选后将改为只包含下方明确勾选的机器+协议。
+                    </p>
+                  )}
                   {availableProtocols.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] text-muted-foreground">按协议快捷勾选：</span>
@@ -2101,4 +2127,8 @@ function formatSourceExpire(src: ExternalSource): { text: string; className: str
     return { text: `即将到期 ${dateStr}`, className: 'text-warning font-semibold' }
   }
   return { text: `到期 ${dateStr}`, className: 'text-muted-foreground' }
+}
+
+function nodeInboundKeysSignature(keys: Set<string>): string {
+  return Array.from(keys).sort().join('\n')
 }

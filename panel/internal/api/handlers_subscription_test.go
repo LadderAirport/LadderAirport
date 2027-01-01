@@ -48,9 +48,34 @@ func TestDetectFormat(t *testing.T) {
 		if tc.ua != "" {
 			req.Header.Set("User-Agent", tc.ua)
 		}
-		got := detectFormat(req)
+		got := subscriptionFormat(req, nil)
 		if got != tc.want {
 			t.Errorf("url=%q ua=%q got %q want %q", tc.urlStr, tc.ua, got, tc.want)
+		}
+	}
+}
+
+// A stored legacy format is honoured when the request carries no signal, but
+// never overrides an explicit query parameter or a recognised User-Agent.
+func TestSubscriptionFormatFallsBackToStoredFormat(t *testing.T) {
+	cases := []struct {
+		urlStr, ua, stored, want string
+	}{
+		{"http://example.com/sub/t", "curl/8.0", "clash", "clash"},
+		{"http://example.com/sub/t", "", "singbox", "singbox"},
+		{"http://example.com/sub/t", "Mozilla/5.0", "", "v2ray"},
+		{"http://example.com/sub/t", "Mozilla/5.0", "unknown", "v2ray"},
+		{"http://example.com/sub/t?format=v2ray", "", "clash", "v2ray"},
+		{"http://example.com/sub/t", "sing-box 1.14.4", "clash", "singbox"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", tc.urlStr, nil)
+		if tc.ua != "" {
+			req.Header.Set("User-Agent", tc.ua)
+		}
+		got := subscriptionFormat(req, &store.Subscription{Format: tc.stored})
+		if got != tc.want {
+			t.Errorf("url=%q ua=%q stored=%q got %q want %q", tc.urlStr, tc.ua, tc.stored, got, tc.want)
 		}
 	}
 }

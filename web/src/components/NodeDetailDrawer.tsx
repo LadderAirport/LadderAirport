@@ -285,7 +285,8 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
         bind_port: config.bind_port || 7000,
         proxy_bind_addr: config.proxy_bind_addr || '0.0.0.0',
         allow_ports: config.allow_ports || [],
-        tls_force: config.tls_force ?? true,
+        // tls_force is mandatory; a legacy false value is corrected on save.
+        tls_force: true,
         max_ports_per_client: config.max_ports_per_client || 0,
         vhost_http_port: config.vhost_http_port || 0,
         vhost_https_port: config.vhost_https_port || 0,
@@ -662,7 +663,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
     setBusyAction('save-frps')
     const currentGen = generationRef.current
     try {
-      const updated = await putNodeFRPS(id, frpsDraft)
+      const updated = await putNodeFRPS(id, { ...frpsDraft, tls_force: true })
       if (isCurrentNode(id, currentGen)) {
         setFRPS(updated)
         setFRPSDraft({
@@ -671,7 +672,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
           bind_port: updated.bind_port || 7000,
           proxy_bind_addr: updated.proxy_bind_addr || '0.0.0.0',
           allow_ports: updated.allow_ports || [],
-          tls_force: updated.tls_force ?? true,
+          tls_force: true,
           max_ports_per_client: updated.max_ports_per_client || 0,
           vhost_http_port: updated.vhost_http_port || 0,
           vhost_https_port: updated.vhost_https_port || 0,
@@ -1066,6 +1067,7 @@ export default function NodeDetailDrawer({ nodeId, onClose, onChanged }: Props) 
                     tlsBusy={tlsBusy}
                     editPublic={editPublic}
                     nodeAddress={node.address}
+                    portMappings={node.port_mappings}
                     ifaces={ifaces}
                     toggleInbound={toggleInbound}
                     updateInboundNAT={updateInboundNAT}

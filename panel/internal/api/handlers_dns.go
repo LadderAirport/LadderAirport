@@ -353,13 +353,17 @@ func (s *Server) handleDeleteManagedDomain(w http.ResponseWriter, r *http.Reques
 		))
 		return
 	}
-	if (domain.CreatedAByPanel || domain.CreatedAAAAByPanel) &&
-		r.URL.Query().Get("delete_records") != "true" {
-		writeError(w, http.StatusConflict, "该域名包含 Panel 创建的记录；请明确设置 delete_records=true 或先禁用记录管理")
+	deleteRecords := r.URL.Query().Get("delete_records")
+	createdByPanel := domain.CreatedAByPanel || domain.CreatedAAAAByPanel
+	if createdByPanel && deleteRecords != "true" && deleteRecords != "false" {
+		writeError(w, http.StatusConflict, "该域名包含 Panel 创建的记录；请明确设置 delete_records=true 删除外部记录，或 delete_records=false 仅删除 Panel 中的记录")
 		return
 	}
 	// External deletion is handled by a cleanup job in the reconciler phase.
-	if domain.CreatedAByPanel || domain.CreatedAAAAByPanel {
+	// delete_records=false keeps the external records and removes the domain
+	// locally; it is also the way out when the DNS account can no longer be
+	// used (for example, a removed legacy provider).
+	if createdByPanel && deleteRecords == "true" {
 		domain.Enabled = false
 		domain.State = "deleting"
 		if err := s.Store.UpdateManagedDomain(domain); err != nil {

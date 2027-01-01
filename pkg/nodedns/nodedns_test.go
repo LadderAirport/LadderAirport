@@ -104,8 +104,8 @@ func TestParseLegacyMigratesToNameAndURL(t *testing.T) {
 		t.Fatalf("final = %#v chain = %#v", emitted.DNS["final"], emitted.ChainResolver)
 	}
 	tls := emitted.DNS["servers"].([]map[string]any)[0]["tls"].(map[string]any)
-	if tls["server_name"] != "1.1.1.1" {
-		t.Fatalf("server_name follows the URL host, got %#v", tls)
+	if tls["server_name"] != "cloudflare-dns.com" {
+		t.Fatalf("legacy server_name must be preserved, got %#v", tls)
 	}
 }
 
@@ -279,5 +279,65 @@ func TestNormalizeRejectsBadRows(t *testing.T) {
 	cfg = Config{Servers: []Server{{Name: "dns-system", URL: "https://1.1.1.1/dns-query"}}}
 	if err := cfg.Normalize(); err == nil || !strings.Contains(err.Error(), "dns-system") {
 		t.Fatalf("reserved name err = %v", err)
+	}
+}
+
+func TestLegacyServerNameIsPreservedAndEmitted(t *testing.T) {
+	cfg, err := Parse(`{"strategy":"prefer_ipv4","servers":[
+		{"tag":"cf","type":"https","server":"1.1.1.1","server_name":"cloudflare-dns.com"},
+		{"tag":"plain","type":"tls","server":"9.9.9.9"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Servers[0].ServerName != "cloudflare-dns.com" || cfg.Servers[1].ServerName != "" {
+		t.Fatalf("servers = %#v", cfg.Servers)
+	}
+	// Round trip through the stored name/url/server_name shape.
+	again, err := Parse(`{"servers":[{"name":"cf","url":"https://1.1.1.1/dns-query","server_name":"cloudflare-dns.com"}]}`)
+	if err != nil || again.Servers[0].ServerName != "cloudflare-dns.com" {
+		t.Fatalf("round trip = %#v, %v", again.Servers, err)
+	}
+	emitted, err := cfg.Emit(EmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := emitted.DNS["servers"].([]map[string]any)
+	if tls := servers[0]["tls"].(map[string]any); tls["server_name"] != "cloudflare-dns.com" || servers[0]["server"] != "1.1.1.1" {
+		t.Fatalf("server 0 = %#v", servers[0])
+	}
+	if tls := servers[1]["tls"].(map[string]any); tls["server_name"] != "9.9.9.9" {
+		t.Fatalf("server 1 = %#v", servers[1])
+	}
+}
+
+func TestAllLegacyRowsDisabledKeepsOtherSettings(t *testing.T) {
+	cfg, err := Parse(`{"strategy":"ipv4_only","sniff":false,"cache_capacity":4096,
+		"servers":[{"tag":"a","type":"udp","server":"1.1.1.1","enabled":false}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Strategy != StrategyIPv4Only || cfg.CacheCapacity != 4096 || cfg.Sniff {
+		t.Fatalf("settings lost: %#v", cfg)
+	}
+	if len(cfg.Servers) != len(Default().Servers) {
+		t.Fatalf("servers = %#v", cfg.Servers)
+	}
+	var zero Config
+	if err := zero.Normalize(); err != nil || !zero.Sniff || zero.Strategy != StrategyPreferIPv4 {
+		t.Fatalf("zero config must become Default: %#v, %v", zero, err)
+	}
+}
+
+func TestVersionGatesIgnorePrereleaseSuffix(t *testing.T) {
+	for _, v := range []string{"1.13.0-beta.1", "1.13.0-3-gabcdef", "v1.13.0-rc.2"} {
+		if !DropsInboundSniffFields(v) {
+			t.Fatalf("%s must drop inbound sniff fields", v)
+		}
+	}
+	if !SupportsFailover("1.14.0-alpha.5") || SupportsFailover("1.13.9") {
+		t.Fatal("failover gate mismatch")
+	}
+	if DropsInboundSniffFields("1.12.22") || DropsInboundSniffFields("") {
+		t.Fatal("old or empty versions must keep inbound sniff fields")
 	}
 }

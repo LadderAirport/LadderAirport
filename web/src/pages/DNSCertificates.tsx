@@ -108,7 +108,7 @@ export default function DNSCertificates() {
       return
     }
     if (target.kind === 'domain') {
-      const purge = !!(target.item.created_a_by_panel || target.item.created_aaaa_by_panel)
+      const purge = domainPurgesRecords(target.item)
       void action(
         `domain-delete-${target.item.id}`,
         () => deleteManagedDomain(target.item.id, purge),
@@ -133,7 +133,13 @@ export default function DNSCertificates() {
       }
     }
     if (deleteTarget.kind === 'domain') {
-      const purge = !!(deleteTarget.item.created_a_by_panel || deleteTarget.item.created_aaaa_by_panel)
+      const purge = domainPurgesRecords(deleteTarget.item)
+      if (deleteTarget.item.state === 'deleting') {
+        return {
+          title: '删除托管域名',
+          description: `托管域名「${deleteTarget.item.fqdn}」的外部 DNS 记录清理未能完成。继续将仅从 Panel 中删除该域名，外部 DNS 记录会保留，请到 DNS 服务商处手动清理。`,
+        }
+      }
       return {
         title: '删除托管域名',
         description: purge
@@ -252,6 +258,13 @@ export default function DNSCertificates() {
       />
     </div>
   )
+}
+
+/** Panel-created records are cleaned up by a job, unless a previous cleanup is
+ * already stuck (state "deleting"): then the domain is removed locally only. */
+function domainPurgesRecords(domain: ManagedDomain): boolean {
+  if (domain.state === 'deleting') return false
+  return !!(domain.created_a_by_panel || domain.created_aaaa_by_panel)
 }
 
 function DNSAccountForm({ providers, onCreate, busy }: { providers: DNSProviderMetadata[]; onCreate: (body: Parameters<typeof createDNSAccount>[0]) => void; busy: boolean }) {

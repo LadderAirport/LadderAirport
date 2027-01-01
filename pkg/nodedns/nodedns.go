@@ -51,6 +51,10 @@ const (
 type Server struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
+	// ServerName overrides the TLS SNI for tls/https/quic/h3 rows. Empty uses
+	// the URL host. It preserves server_name from legacy type/server rows, e.g.
+	// https://1.1.1.1 verified as cloudflare-dns.com.
+	ServerName string `json:"server_name,omitempty"`
 }
 
 // Config is the per-node DNS setting stored in nodes.dns_json and returned by
@@ -167,25 +171,27 @@ func SupportsFailover(singboxVersion string) bool {
 	return atLeast(singboxVersion, 1, 14)
 }
 
+// atLeast gates on the release line only: a prerelease or git-describe build
+// such as 1.13.0-beta.1 or 1.13.0-3-gabc already has the 1.13 schema.
 func atLeast(singboxVersion string, major, minor int) bool {
-	parsed := semver.Parse(singboxVersion)
-	if !parsed.Valid {
-		return false
-	}
-	minimum := semver.V{Major: major, Minor: minor, Valid: true}
-	return semver.Compare(parsed, minimum) >= 0
+	return semver.CoreAtLeast(semver.Parse(singboxVersion), major, minor, 0)
 }
 
 // Normalize fills defaults, canonicalizes each URL, and rejects a config that
-// cannot be emitted. A config with no servers is replaced by Default so a zero
-// value does not wipe a node's DNS back to an empty block.
+// cannot be emitted. A zero Config is replaced by Default so it does not wipe
+// a node's DNS back to an empty block. A config that carries other settings
+// but no servers (for example, every legacy row was disabled) keeps those
+// settings and only gets the default server list.
 func (c *Config) Normalize() error {
 	if c == nil {
 		return fmt.Errorf("节点 DNS 不能为空")
 	}
 	if len(c.Servers) == 0 {
-		*c = Default()
-		return nil
+		if c.isZero() {
+			*c = Default()
+			return nil
+		}
+		c.Servers = Default().Servers
 	}
 	switch c.Strategy {
 	case "", StrategyPreferIPv4:
@@ -227,9 +233,17 @@ func (c *Config) Normalize() error {
 			return rowErr(i, dialed.Name, fmt.Errorf("名称重复"))
 		}
 		seen[dialed.Name] = struct{}{}
-		c.Servers[i] = Server{Name: dialed.Name, URL: formatURL(dialed)}
+		c.Servers[i] = Server{
+			Name: dialed.Name, URL: formatURL(dialed), ServerName: dialed.overrideSNI(),
+		}
 	}
 	return nil
+}
+
+func (c *Config) isZero() bool {
+	return c.Strategy == "" && !c.Sniff && !c.SniffOverride && c.SniffTimeout == "" &&
+		!c.IndependentCache && c.CacheCapacity == 0 && !c.ReverseMapping &&
+		!c.DisableExpire && !c.DisableCache && c.ClientSubnet == ""
 }
 
 // Emit builds the sing-box dns object and the domain_resolver attached to
@@ -249,11 +263,10 @@ func (c Config) Emit(opts EmitOptions) (EmitResult, error) {
 	}
 	dialed := make([]dialServer, 0, len(c.Servers))
 	for i, server := range c.Servers {
-		parsed, err := parseURL(server.URL)
+		parsed, err := normalizeServer(server)
 		if err != nil {
 			return EmitResult{}, rowErr(i, server.Name, err)
 		}
-		parsed.Name = server.Name
 		dialed = append(dialed, parsed)
 	}
 	final := dialed[0].Name
@@ -439,7 +452,10 @@ func migrateServers(raw []json.RawMessage) ([]Server, error) {
 		}
 		if strings.TrimSpace(row.URL) != "" || (strings.TrimSpace(row.Server) == "" && strings.TrimSpace(row.Type) == "") {
 			name := firstNonEmpty(row.Name, row.Tag)
-			out = append(out, Server{Name: name, URL: strings.TrimSpace(row.URL)})
+			out = append(out, Server{
+				Name: name, URL: strings.TrimSpace(row.URL),
+				ServerName: strings.TrimSpace(row.ServerName),
+			})
 			continue
 		}
 		if row.Enabled != nil && !*row.Enabled {
@@ -473,7 +489,9 @@ func migrateServers(raw []json.RawMessage) ([]Server, error) {
 		if serverUsesTLS(dialed.Type) && dialed.ServerName == "" {
 			dialed.ServerName = dialed.Host
 		}
-		out = append(out, Server{Name: name, URL: formatURL(dialed)})
+		out = append(out, Server{
+			Name: name, URL: formatURL(dialed), ServerName: dialed.overrideSNI(),
+		})
 	}
 	return out, nil
 }
@@ -491,7 +509,21 @@ func normalizeServer(server Server) (dialServer, error) {
 		return dialServer{}, err
 	}
 	dialed.Name = server.Name
+	if sni := strings.TrimSuffix(strings.TrimSpace(server.ServerName), "."); sni != "" && serverUsesTLS(dialed.Type) {
+		if !validHostname(sni) && !isIPAddress(sni) {
+			return dialServer{}, fmt.Errorf("server_name %q 无效", server.ServerName)
+		}
+		dialed.ServerName = sni
+	}
 	return dialed, nil
+}
+
+// overrideSNI returns the stored server_name: empty when it is just the host.
+func (d dialServer) overrideSNI() string {
+	if !serverUsesTLS(d.Type) || strings.EqualFold(d.ServerName, d.Host) {
+		return ""
+	}
+	return d.ServerName
 }
 
 func parseURL(raw string) (dialServer, error) {
