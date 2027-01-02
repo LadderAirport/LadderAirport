@@ -19,8 +19,9 @@
 - **代理链**：2–8 个节点入站串成多跳链路，在客户端配置中组合（Clash `dialer-proxy` / sing-box `detour`），节点无需额外配置（见 [代理链](docs/proxy-chains.md)）
 - **路由规则**：全局规则下发到节点 sing-box，订阅级规则注入订阅渲染输出；域名 / 关键字 / IP / 进程名匹配，代理链 / 直连 / 拦截动作（见 [路由规则](docs/route-plans.md)）
 - **DNS / ACME**：AliDNS、DNSPod、Cloudflare 自动解析；DNS-01 自动签发和续期协议 TLS 证书，私钥只留在 Agent
+- **MCP 接入**：Panel 内置 MCP 端点 `/mcp`，Claude 等 AI 客户端凭只读 API 令牌查询机群状态、配置、证书和日志，凭据不出 Panel，每次调用记入审计（见 [MCP 接入](docs/mcp.md)）
 - **管理界面**：基于 HeroUI 的 Web 控制台，明暗主题，桌面与移动端均可用；用状态标签、计量条和链路图表达状态，少用说明文字
-- **部署**：一键装成 systemd 服务；OpenWrt 路由节点见兄弟仓 [LadderAirportOpenwrt](https://github.com/LadderAirport/LadderAirportOpenwrt)
+- **部署**：一键装成 systemd 服务；节点访问不到 GitHub 时由 Panel 中转并校验安装包（见 [下载中转](deploy/README-agent.md#访问不到-github-的节点下载中转)）；OpenWrt 路由节点见兄弟仓 [LadderAirportOpenwrt](https://github.com/LadderAirport/LadderAirportOpenwrt)
 
 ## 快速安装
 
@@ -93,6 +94,7 @@ make proto   # 由 proto/agent/v1/agent.proto 重新生成 gRPC 代码
 - 公网 Panel 必须反代 HTTPS；代理入站公网证书继续使用 ACME，不与管理 CA 混用
 - 备份 `panel.db` 时同时备份 `secrets/credentials.key`；缺少该密钥将无法解密 DNS / ACME 凭据和 FRPS 认证令牌
 - 浏览器不直连 Agent，仅 Panel 访问控制口
+- MCP API 令牌只在创建时显示一次，库中只存摘要；令牌只能访问 `/mcp`，不能调用管理 API；修改管理员密码不会吊销令牌，需在设置页单独吊销
 
 DNS 自动解析和协议证书的配置、权限与恢复说明见 [DNS / ACME 运维指南](docs/dns-acme.md)。
 

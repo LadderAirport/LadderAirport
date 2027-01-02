@@ -37,7 +37,6 @@ func TestRenderClashHasCNRules(t *testing.T) {
 		"RULE-SET,cn,",
 		"RULE-SET,cnip,",
 		"RULE-SET,privateip,",
-		"url-test",
 		"rule-providers:",
 		"respect-rules:",
 		"proxy-server-nameserver:",
@@ -378,13 +377,16 @@ func TestRenderClashSourceGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	for _, want := range []string{"机场A", "机场B", "本地", "url-test", "hk-ss", "机场A-a"} {
+	for _, want := range []string{"机场A", "机场B", "本地", "hk-ss", "机场A-a"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q in:\n%s", want, s)
 		}
 	}
 	if strings.Contains(s, "proxy-providers:") {
 		t.Fatal("proxy-providers must not appear")
+	}
+	if strings.Contains(s, "url-test") {
+		t.Fatal("subscription groups must be manual select, not url-test")
 	}
 }
 

@@ -443,6 +443,7 @@ func (s *Server) UpgradeAgent(ctx context.Context, req *agentv1.UpgradeAgentRequ
 		Repo:        req.GetRepo(),
 		DownloadURL: req.GetDownloadUrl(),
 		SHA256:      req.GetSha256(),
+		ReleaseBase: req.GetReleaseBaseUrl(),
 	})
 	if err != nil {
 		return &agentv1.UpgradeAgentResponse{

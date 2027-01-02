@@ -19,6 +19,24 @@ Agent 管理面只支持 Panel CA 签发的双向 TLS，不支持明文、节点
 
 指定版本时，可在 Panel 生成命令时填写版本，或在命令的 `sudo env` 后增加 `LADDER_VERSION=v0.9.0`。
 
+## 访问不到 GitHub 的节点（下载中转）
+
+Panel「设置 → 访问地址」里的「经 Panel 中转下载 Agent」默认开启。开启后安装、升级、卸载命令和远程升级都改从 Panel 的 `/dl` 下载，节点只需要能访问 Panel，不需要访问 GitHub：
+
+```bash
+curl -fsSL 'https://panel.example.com/dl/download/v0.21.1/install-agent.sh' \
+  | sudo env LADDER_ENROLL_TOKEN=... LADDER_VERSION='v0.21.1' \
+    LADDER_GITHUB_RELEASES='https://panel.example.com/dl' LADDER_PANEL=... bash
+```
+
+- `/dl` 的路径结构和 GitHub Releases 相同（`/dl/download/<版本>/<文件>`、`/dl/latest/download/<文件>`），只提供 `install-agent.sh`、`ladder-agent-linux-{amd64,arm64,armhf}` 和 `SHA256SUMS.txt`，不需要登录。
+- Panel 第一次被请求某个文件时从 GitHub Release 下载，按该版本的 `SHA256SUMS.txt` 校验通过后缓存到 `<数据库目录>/releases/<版本>/`；之后直接从缓存返回。Panel 本身需要代理才能访问 GitHub 时，给 Panel 进程设 `HTTPS_PROXY`。
+- 命令里的版本固定为具体 tag（Panel 能访问 GitHub 时取最新 Release，否则取 Panel 自身版本），安装脚本不会再访问 `api.github.com`。
+- **Panel 也访问不到 GitHub**：把同一版本的 `SHA256SUMS.txt` 和需要的文件手动放进 `<数据库目录>/releases/<版本>/`（默认 `/var/lib/ladder-panel/releases/v0.21.1/`），Panel 校验通过后直接使用。
+- 远程升级会把中转地址发给 Agent，Agent 必须用中转的 `SHA256SUMS.txt` 校验后才会替换。本功能之前的旧版 Agent 不认识该字段，仍会从 GitHub 下载；这类节点请先用上面的升级命令升一次。
+- 关闭开关后，命令恢复为直接从 GitHub 下载。未配置 Public Base URL 时也会直接用 GitHub。
+- 安装脚本会用 `api.ipify.org` 探测公网 IP 写入证书 SAN，失败 3 秒后自动跳过；完全离线时可加 `LADDER_IP_ECHO_URL=` 关闭。
+
 ## 控制令牌
 
 Agent 控制令牌由 Panel 在注册时签发随机值，安装脚本写入 `/etc/ladder-agent/agent.env` 的 `LADDER_TOKEN`，经 unit 的 `EnvironmentFile` 注入环境变量，不出现在命令行（避免 `ps` 泄露）。Agent 拒绝空值与弱默认值 `changeme`。
@@ -58,7 +76,7 @@ push 模式由 Panel 主动拨号 Agent gRPC。Agent 位于 NAT 后又必须走 
 
 ## 升级
 
-已完成 Panel PKI 注册的节点可以在 Panel 中远程升级，也可以执行：
+已完成 Panel PKI 注册的节点可以在 Panel 中远程升级，也可以执行节点页面给出的升级命令（开启下载中转时走 Panel），或：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LadderAirport/LadderAirport/main/scripts/install-agent.sh \

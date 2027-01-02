@@ -1,0 +1,1 @@
+import{a8 as r,r as m,j as p,c2 as n}from"./index-hBu6mkBv.js";const c=r({base:"empty-state"}),t=({children:e,className:s,...a})=>{const o=m.useMemo(()=>c({className:s}),[s]);return p.jsx(n.div,{className:o,"data-slot":"empty-state",...a,children:e||"No results found"})};t.displayName="HeroUI.EmptyState";const i=Object.assign(t,{Root:t});export{i as E};

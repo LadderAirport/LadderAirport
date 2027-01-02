@@ -10,6 +10,7 @@ import {
   Label,
   NumberField,
   Skeleton,
+  Switch,
   TextArea,
   TextField,
   toast,
@@ -28,6 +29,7 @@ import {
   validateSettings,
   type SettingsDraft,
 } from './settings/validation'
+import { ApiTokens } from './settings/ApiTokens'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -108,6 +110,7 @@ export default function SettingsPage() {
       listen_addr: draft.listenAddr.trim(),
       public_base_url: normalizePublicBase(draft.publicBase),
       trusted_proxy_cidrs: splitCIDRs(draft.trustedProxies).join(','),
+      agent_download_source: draft.relayDownloads ? 'panel' : 'github',
     }
     if (changingPassword) body.new_password = draft.newPassword
     setSaving(true)
@@ -262,6 +265,23 @@ export default function SettingsPage() {
                 <Description>来自这些网段的 X-Forwarded-Proto 才被采信，每行一个</Description>
               )}
             </TextField>
+            <Switch
+              isSelected={draft.relayDownloads}
+              onChange={(relayDownloads) => patch({ relayDownloads })}
+              isDisabled={saving}
+            >
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                经 Panel 中转下载 Agent
+              </Switch.Content>
+              <Description>
+                {draft.relayDownloads
+                  ? '节点只需能访问 Panel，安装和升级文件由 Panel 从 GitHub 取回并校验'
+                  : '节点直接从 GitHub 下载安装脚本和二进制'}
+              </Description>
+            </Switch>
           </Section>
 
           <Section title="管理员密码">
@@ -312,6 +332,12 @@ export default function SettingsPage() {
             </div>
           )}
         </form>
+      )}
+
+      {saved && (
+        <div className="flex max-w-3xl flex-col gap-6">
+          <ApiTokens baseUrl={normalizePublicBase(saved.publicBase) || window.location.origin} />
+        </div>
       )}
     </div>
   )

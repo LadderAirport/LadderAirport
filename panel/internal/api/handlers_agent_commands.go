@@ -30,6 +30,7 @@ type upgradeCommandPayload struct {
 	Repo        string `json:"repo"`
 	DownloadURL string `json:"download_url"`
 	SHA256      string `json:"sha256"`
+	ReleaseBase string `json:"release_base_url,omitempty"`
 }
 
 // bbrSetCommandPayload is the argument envelope for a cmdBBRSet command.

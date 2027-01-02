@@ -19,6 +19,7 @@ import (
 	"github.com/ladderairport/panel/internal/dnsprovider"
 	"github.com/ladderairport/panel/internal/nodeclient"
 	"github.com/ladderairport/panel/internal/pki"
+	"github.com/ladderairport/panel/internal/releasecache"
 	"github.com/ladderairport/panel/internal/secretstore"
 	"github.com/ladderairport/panel/internal/store"
 	"github.com/ladderairport/panel/internal/subscription"
@@ -36,7 +37,7 @@ type NodeLive interface {
 	GetMetrics(ctx context.Context) (*agentv1.GetMetricsResponse, error)
 	ProbeOutbound(ctx context.Context, outboundTag, targetURL string) (*agentv1.ProbeOutboundResponse, error)
 	ListInterfaces(ctx context.Context) (*agentv1.ListInterfacesResponse, error)
-	UpgradeAgent(ctx context.Context, version, repo, downloadURL, sha256 string) (*agentv1.UpgradeAgentResponse, error)
+	UpgradeAgent(ctx context.Context, req *agentv1.UpgradeAgentRequest) (*agentv1.UpgradeAgentResponse, error)
 	StreamLogs(ctx context.Context, level string, tail int32) (agentv1.AgentControl_StreamLogsClient, error)
 }
 
@@ -105,6 +106,10 @@ type Server struct {
 	// config-sync + command-queue paths remain as a degraded fallback.
 	Uplink *uplinkhub.Hub
 
+	// Releases caches GitHub Release assets for the /dl download relay.
+	// Nil disables the relay (commands then point at GitHub directly).
+	Releases *releasecache.Cache
+
 	// admissionMu guards admissionTimer, which debounces node re-pushes
 	// after proxy-user / admission changes (see scheduleAdmissionReapply).
 	admissionMu    sync.Mutex
@@ -124,6 +129,7 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerRoutes(mux)
+	s.mountMCP(mux)
 	s.mountSPA(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +248,9 @@ func isPublicAPI(r *http.Request) bool {
 func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Public subscription endpoint (no admin session).
 	mux.HandleFunc("GET /sub/{token}", s.handlePublicSubscription)
+	// Public agent download relay (GitHub Releases layout).
+	mux.HandleFunc("GET "+releaseRelayPrefix+"/download/{tag}/{asset}", s.handleReleaseDownload)
+	mux.HandleFunc("GET "+releaseRelayPrefix+"/latest/download/{asset}", s.handleReleaseLatest)
 
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
@@ -335,6 +344,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
 
+	mux.HandleFunc("GET /api/v1/api-tokens", s.handleListAPITokens)
+	mux.HandleFunc("POST /api/v1/api-tokens", s.handleCreateAPIToken)
+	mux.HandleFunc("DELETE /api/v1/api-tokens/{id}", s.handleRevokeAPIToken)
 	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/v1/settings", s.handlePutSettings)
 	mux.HandleFunc("GET /api/v1/meta", s.handleGetMeta)

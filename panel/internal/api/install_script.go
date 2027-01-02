@@ -14,11 +14,36 @@ const releaseDownloadBaseURL = "https://github.com/LadderAirport/LadderAirport/r
 const defaultInstallScriptURL = releaseDownloadBaseURL + "/latest/download/install-agent.sh"
 
 func releaseScriptURL(asset, version string) string {
+	return releaseAssetURL(releaseDownloadBaseURL, asset, version)
+}
+
+// releaseAssetURL builds an asset URL under a GitHub-Releases-layout base.
+func releaseAssetURL(base, asset, version string) string {
 	version = strings.TrimSpace(version)
 	if version == "" || version == "latest" {
-		return releaseDownloadBaseURL + "/latest/download/" + asset
+		return base + "/latest/download/" + asset
 	}
-	return releaseDownloadBaseURL + "/download/" + url.PathEscape(version) + "/" + asset
+	return base + "/download/" + url.PathEscape(version) + "/" + asset
+}
+
+// scriptURL picks the install-agent.sh URL: explicit override, the Panel
+// relay, or GitHub.
+func (o installCommandOpts) scriptURL() string {
+	if o.ScriptURL != "" {
+		return o.ScriptURL
+	}
+	if o.ReleaseBase != "" {
+		return releaseAssetURL(o.ReleaseBase, "install-agent.sh", o.AgentVersion)
+	}
+	return releaseScriptURL("install-agent.sh", o.AgentVersion)
+}
+
+// writeReleaseEnv points the script's binary download at the relay.
+func (o installCommandOpts) writeReleaseEnv(b *strings.Builder) {
+	if o.ReleaseBase != "" {
+		b.WriteString(" LADDER_GITHUB_RELEASES=")
+		b.WriteString(shellSingleQuote(o.ReleaseBase))
+	}
 }
 
 func randomAgentToken() (string, error) {
@@ -40,14 +65,15 @@ type installCommandOpts struct {
 	ReportAddress   string
 	Listen          string // optional LADDER_LISTEN override
 	Uplink          bool
+	// ReleaseBase downloads the script and binary from a GitHub-Releases
+	// layout mirror (the Panel relay) instead of GitHub. Requires a concrete
+	// AgentVersion so the script never calls the GitHub API.
+	ReleaseBase string
 }
 
 // buildInstallCommand produces a strict Panel-PKI installation command.
 func buildInstallCommand(opts installCommandOpts) string {
-	scriptURL := opts.ScriptURL
-	if scriptURL == "" {
-		scriptURL = releaseScriptURL("install-agent.sh", opts.AgentVersion)
-	}
+	scriptURL := opts.scriptURL()
 	var b strings.Builder
 	b.WriteString("curl -fsSL ")
 	b.WriteString(shellSingleQuote(scriptURL))
@@ -58,6 +84,7 @@ func buildInstallCommand(opts installCommandOpts) string {
 		b.WriteString(" LADDER_VERSION=")
 		b.WriteString(shellSingleQuote(opts.AgentVersion))
 	}
+	opts.writeReleaseEnv(&b)
 	panel := strings.TrimRight(strings.TrimSpace(opts.PanelBaseURL), "/")
 	if panel != "" {
 		b.WriteString(" LADDER_PANEL=")
@@ -89,10 +116,7 @@ func buildInstallCommand(opts installCommandOpts) string {
 // buildUpgradeCommand produces a curl|bash one-liner that only replaces the binary
 // (LADDER_ACTION=upgrade). Token/TLS/env are left untouched on the node.
 func buildUpgradeCommand(opts installCommandOpts) string {
-	scriptURL := opts.ScriptURL
-	if scriptURL == "" {
-		scriptURL = releaseScriptURL("install-agent.sh", opts.AgentVersion)
-	}
+	scriptURL := opts.scriptURL()
 	var b strings.Builder
 	b.WriteString("curl -fsSL ")
 	b.WriteString(shellSingleQuote(scriptURL))
@@ -101,6 +125,7 @@ func buildUpgradeCommand(opts installCommandOpts) string {
 		b.WriteString(" LADDER_VERSION=")
 		b.WriteString(shellSingleQuote(opts.AgentVersion))
 	}
+	opts.writeReleaseEnv(&b)
 	b.WriteString(" bash")
 	return b.String()
 }
@@ -111,6 +136,9 @@ func buildUninstallCommand(opts installCommandOpts, purge bool) string {
 	scriptURL := opts.ScriptURL
 	if scriptURL == "" {
 		scriptURL = defaultInstallScriptURL
+		if opts.ReleaseBase != "" {
+			scriptURL = opts.scriptURL()
+		}
 	}
 	var b strings.Builder
 	b.WriteString("curl -fsSL ")

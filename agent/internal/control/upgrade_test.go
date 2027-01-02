@@ -178,3 +178,81 @@ func TestVerifyAgainstReleaseSumsSentinel(t *testing.T) {
 		t.Fatalf("present-but-mismatched sums must not match sentinel, got %v", err)
 	}
 }
+
+func TestStageAgentUpgradeFromReleaseBase(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("upgrade staging is linux-only")
+	}
+	asset := "ladder-agent-linux-" + releaseArchSuffix()
+	payload := []byte("relayed agent")
+	sum := sha256.Sum256(payload)
+	good := hex.EncodeToString(sum[:])
+
+	for _, tc := range []struct {
+		name    string
+		sums    string // "" serves 404
+		wantErr bool
+	}{
+		{"verified", good + "  " + asset + "\n", false},
+		{"mismatch", strings.Repeat("0", 64) + "  " + asset + "\n", true},
+		{"missing sums", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.Path)
+				switch r.URL.Path {
+				case "/dl/download/v1.2.3/" + asset:
+					_, _ = w.Write(payload)
+				case "/dl/download/v1.2.3/SHA256SUMS.txt":
+					if tc.sums == "" {
+						http.NotFound(w, r)
+						return
+					}
+					_, _ = io.WriteString(w, tc.sums)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			dir := t.TempDir()
+			res, err := StageAgentUpgrade(context.Background(), UpgradeRequest{
+				Version:     "v1.2.3",
+				ReleaseBase: srv.URL + "/dl/",
+				UpgradeDir:  dir,
+				HTTPClient:  srv.Client(),
+			})
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected verification failure")
+				}
+				if _, statErr := os.Stat(filepath.Join(dir, asset+".ready")); statErr == nil {
+					t.Fatal("unverified binary was staged")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("StageAgentUpgrade: %v (requests %v)", err, paths)
+			}
+			if res.DownloadURL != srv.URL+"/dl/download/v1.2.3/"+asset {
+				t.Fatalf("download url = %s", res.DownloadURL)
+			}
+		})
+	}
+}
+
+func TestStageAgentUpgradeReleaseBaseNeedsVersion(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("upgrade staging is linux-only")
+	}
+	for _, req := range []UpgradeRequest{
+		{Version: "latest", ReleaseBase: "https://panel.example/dl"},
+		{Version: "v1.0.0", ReleaseBase: "ftp://panel.example/dl"},
+	} {
+		req.UpgradeDir = t.TempDir()
+		if _, err := StageAgentUpgrade(context.Background(), req); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("%+v: err = %v", req, err)
+		}
+	}
+}

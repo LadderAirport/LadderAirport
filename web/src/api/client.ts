@@ -546,7 +546,11 @@ export interface Settings {
   public_base_url?: string
   /** Comma-separated CIDRs whose X-Forwarded-Proto is trusted. */
   trusted_proxy_cidrs?: string
+  /** Where install/upgrade commands fetch ladder-agent. */
+  agent_download_source?: AgentDownloadSource
 }
+
+export type AgentDownloadSource = 'panel' | 'github'
 
 export interface SubscriptionNodeInbound {
   node_id: string
@@ -843,6 +847,7 @@ export interface PutSettingsInput {
   listen_addr?: string
   public_base_url?: string
   trusted_proxy_cidrs?: string
+  agent_download_source?: AgentDownloadSource
   new_password?: string
 }
 
@@ -1212,6 +1217,35 @@ export function batchStop(body: BatchRequest): Promise<Task> {
 }
 
 // --- Tasks ---
+
+// --- API tokens (MCP) ---
+
+export type APIToken = {
+  id: string
+  name: string
+  prefix: string
+  scopes: string[]
+  expires_at_unix: number
+  last_used_at_unix: number
+  last_used_ip: string
+  revoked_at_unix: number
+  created_at_unix: number
+}
+
+export function listAPITokens(): Promise<APIToken[]> {
+  return request('GET', '/api-tokens')
+}
+
+export function createAPIToken(input: {
+  name: string
+  expires_in_days: number
+}): Promise<{ token: APIToken; plaintext: string }> {
+  return request('POST', '/api-tokens', input)
+}
+
+export function revokeAPIToken(id: string): Promise<void> {
+  return request('DELETE', `/api-tokens/${id}`)
+}
 
 export function listTasks(): Promise<Task[]> {
   return request('GET', '/tasks')

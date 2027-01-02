@@ -12,6 +12,7 @@ import (
 	"github.com/ladderairport/panel/internal/frpconnection"
 	"github.com/ladderairport/panel/internal/nodeconfig"
 	"github.com/ladderairport/panel/internal/store"
+	agentv1 "github.com/ladderairport/proto/gen/go/agent/v1"
 )
 
 // nodeBootstrapRequest creates a node and returns a one-click agent install command.
@@ -195,10 +196,19 @@ func (s *Server) handleBootstrapNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentVer := strings.TrimSpace(req.AgentVersion)
+	rel := agentRelease{}
+	if strings.TrimSpace(req.InstallScript) == "" {
+		rel = s.agentReleaseFor(agentVer, panelBase)
+	}
+	installVer := agentVer
+	if rel.Base != "" {
+		installVer = rel.Tag
+	}
 	cmd := buildInstallCommand(installCommandOpts{
 		ScriptURL:       req.InstallScript,
+		ReleaseBase:     rel.Base,
 		EnrollmentToken: enrollmentToken,
-		AgentVersion:    agentVer,
+		AgentVersion:    installVer,
 		PanelBaseURL:    panelBase,
 		NodeID:          created.ID,
 		GRPCPort:        port,
@@ -210,13 +220,16 @@ func (s *Server) handleBootstrapNode(w http.ResponseWriter, r *http.Request) {
 	if upgradeVer == "" || upgradeVer == "latest" {
 		upgradeVer = rec
 	}
+	if rel.Base != "" {
+		upgradeVer = rel.Tag
+	}
 	s.publishNodeUpsert(created.ID)
 	writeJSON(w, http.StatusCreated, nodeInstallResponse{
 		Node:                    *created,
 		Token:                   token,
 		InstallCommand:          cmd,
-		UpgradeCommand:          buildUpgradeCommand(installCommandOpts{ScriptURL: req.InstallScript, AgentVersion: upgradeVer}),
-		UninstallCommand:        buildUninstallCommand(installCommandOpts{ScriptURL: req.InstallScript}, false),
+		UpgradeCommand:          buildUpgradeCommand(installCommandOpts{ScriptURL: req.InstallScript, ReleaseBase: rel.Base, AgentVersion: upgradeVer}),
+		UninstallCommand:        buildUninstallCommand(installCommandOpts{ScriptURL: req.InstallScript, ReleaseBase: rel.Base, AgentVersion: rel.Tag}, false),
 		Steps:                   installSteps(addr, port, created.ControlMode == store.ControlModeUplink),
 		PanelBaseURL:            panelBase,
 		RecommendedAgentVersion: rec,
@@ -261,6 +274,14 @@ func (s *Server) handleNodeInstallCommand(w http.ResponseWriter, r *http.Request
 		return
 	}
 	scriptURL := q.Get("script_url")
+	rel := agentRelease{}
+	if strings.TrimSpace(scriptURL) == "" {
+		rel = s.agentReleaseFor(version, panelBase)
+	}
+	installVer := version
+	if rel.Base != "" {
+		installVer = rel.Tag
+	}
 	cmd := ""
 	if nodeAwaitingRegistration(*n, enrolled) {
 		enrollmentToken, tokenErr := s.Store.CreatePKIEnrollmentToken(n.ID, 15*time.Minute)
@@ -270,8 +291,9 @@ func (s *Server) handleNodeInstallCommand(w http.ResponseWriter, r *http.Request
 		}
 		cmd = buildInstallCommand(installCommandOpts{
 			ScriptURL:       scriptURL,
+			ReleaseBase:     rel.Base,
 			EnrollmentToken: enrollmentToken,
-			AgentVersion:    version,
+			AgentVersion:    installVer,
 			PanelBaseURL:    panelBase,
 			NodeID:          n.ID,
 			GRPCPort:        n.GRPCPort,
@@ -284,16 +306,19 @@ func (s *Server) handleNodeInstallCommand(w http.ResponseWriter, r *http.Request
 	if upgradeVer == "" || upgradeVer == "latest" {
 		upgradeVer = rec
 	}
+	if rel.Base != "" {
+		upgradeVer = rel.Tag
+	}
 	upgradeCmd := ""
 	if linuxReleaseUpgradeAllowed(n.ClientType) {
-		upgradeCmd = buildUpgradeCommand(installCommandOpts{ScriptURL: scriptURL, AgentVersion: upgradeVer})
+		upgradeCmd = buildUpgradeCommand(installCommandOpts{ScriptURL: scriptURL, ReleaseBase: rel.Base, AgentVersion: upgradeVer})
 	}
 	writeJSON(w, http.StatusOK, nodeInstallResponse{
 		Node:                    *n,
 		Token:                   n.Token,
 		InstallCommand:          cmd,
 		UpgradeCommand:          upgradeCmd,
-		UninstallCommand:        buildUninstallCommand(installCommandOpts{ScriptURL: scriptURL}, false),
+		UninstallCommand:        buildUninstallCommand(installCommandOpts{ScriptURL: scriptURL, ReleaseBase: rel.Base, AgentVersion: rel.Tag}, false),
 		Steps:                   installSteps(n.Address, n.GRPCPort, n.ControlMode == store.ControlModeUplink),
 		PanelBaseURL:            panelBase,
 		RecommendedAgentVersion: rec,
@@ -1056,12 +1081,24 @@ func (s *Server) handleNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "该节点是 "+strings.TrimSpace(node.ClientType)+" 客户端，不能使用 Linux 发布包远程升级")
 		return
 	}
-	version := strings.TrimSpace(body.Version)
-	if version == "" {
+	payload := upgradeCommandPayload{
+		Version:     strings.TrimSpace(body.Version),
+		Repo:        strings.TrimSpace(body.Repo),
+		DownloadURL: strings.TrimSpace(body.DownloadURL),
+		SHA256:      strings.TrimSpace(body.SHA256),
+	}
+	// Relay through the Panel unless the caller chose a custom source.
+	if payload.DownloadURL == "" && (payload.Repo == "" || payload.Repo == defaultReleaseRepo) {
+		if rel := s.agentReleaseFor(payload.Version, ""); rel.Base != "" {
+			payload.Version = rel.Tag
+			payload.ReleaseBase = rel.Base
+		}
+	}
+	if payload.Version == "" {
 		if tag, _, _ := resolveRecommendedAgentVersion(); tag != "" {
-			version = tag
+			payload.Version = tag
 		} else {
-			version = "latest"
+			payload.Version = "latest"
 		}
 	}
 
@@ -1069,12 +1106,7 @@ func (s *Server) handleNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		// Prefer the live WS socket for an immediate staged upgrade; enqueue a
 		// queued command only when the node has no real-time channel.
 		if _, connected := s.uplinkClient(node.ID); !connected {
-			s.enqueueUplinkCommand(w, node.ID, cmdUpgrade, upgradeCommandPayload{
-				Version:     version,
-				Repo:        strings.TrimSpace(body.Repo),
-				DownloadURL: strings.TrimSpace(body.DownloadURL),
-				SHA256:      strings.TrimSpace(body.SHA256),
-			})
+			s.enqueueUplinkCommand(w, node.ID, cmdUpgrade, payload)
 			return
 		}
 	}
@@ -1093,17 +1125,18 @@ func (s *Server) handleNodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !live {
-		s.enqueueUplinkCommand(w, node.ID, cmdUpgrade, upgradeCommandPayload{
-			Version:     version,
-			Repo:        strings.TrimSpace(body.Repo),
-			DownloadURL: strings.TrimSpace(body.DownloadURL),
-			SHA256:      strings.TrimSpace(body.SHA256),
-		})
+		s.enqueueUplinkCommand(w, node.ID, cmdUpgrade, payload)
 		return
 	}
 	defer func() { _ = client.Close() }()
 
-	resp, err := client.UpgradeAgent(ctx, version, strings.TrimSpace(body.Repo), strings.TrimSpace(body.DownloadURL), strings.TrimSpace(body.SHA256))
+	resp, err := client.UpgradeAgent(ctx, &agentv1.UpgradeAgentRequest{
+		Version:        payload.Version,
+		Repo:           payload.Repo,
+		DownloadUrl:    payload.DownloadURL,
+		Sha256:         payload.SHA256,
+		ReleaseBaseUrl: payload.ReleaseBase,
+	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

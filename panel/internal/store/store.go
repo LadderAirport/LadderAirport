@@ -535,6 +535,20 @@ func (s *Store) migrate() error {
 			name TEXT PRIMARY KEY,
 			applied_at_unix INTEGER NOT NULL
 		)`,
+		// api_tokens holds bearer tokens for the MCP endpoint. Only the SHA-256
+		// of each token is stored; the plaintext is shown once on creation.
+		`CREATE TABLE IF NOT EXISTS api_tokens (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			prefix TEXT NOT NULL,
+			hash TEXT NOT NULL UNIQUE,
+			scopes_json TEXT NOT NULL DEFAULT '["read"]',
+			expires_at_unix INTEGER NOT NULL DEFAULT 0,
+			last_used_at_unix INTEGER NOT NULL DEFAULT 0,
+			last_used_ip TEXT NOT NULL DEFAULT '',
+			revoked_at_unix INTEGER NOT NULL DEFAULT 0,
+			created_at_unix INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS node_metrics_history (
 			node_id TEXT NOT NULL,
 			collected_at_unix INTEGER NOT NULL,
@@ -679,6 +693,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE settings ADD COLUMN chain_subscription_migrated INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE settings ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE settings ADD COLUMN trusted_proxy_cidrs TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE settings ADD COLUMN agent_download_source TEXT NOT NULL DEFAULT 'panel'`,
 		// Nullable during migration so legacy rows can be backfilled from inbound_ids_json.
 		`ALTER TABLE subscriptions ADD COLUMN include_all_inbounds INTEGER`,
 		`ALTER TABLE subscriptions ADD COLUMN include_standalone INTEGER NOT NULL DEFAULT 1`,
@@ -2538,15 +2553,17 @@ func (s *Store) GetSettings() (*Settings, error) {
 	err := s.db.QueryRow(`
 		SELECT admin_password_hash, default_agent_token, grpc_timeout_sec, max_concurrency,
 			listen_addr, public_base_url, chain_subscription_migrated, session_version,
-			trusted_proxy_cidrs
+			trusted_proxy_cidrs, agent_download_source
 		FROM settings WHERE id = 1`).Scan(
 		&st.AdminPasswordHash, &st.DefaultAgentToken, &st.GRPCTimeoutSec, &st.MaxConcurrency,
 		&st.ListenAddr, &st.PublicBaseURL, &migrated, &st.SessionVersion, &st.TrustedProxyCIDRs,
+		&st.AgentDownloadSource,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("读取系统设置失败：%w", err)
 	}
 	st.ChainSubscriptionMigrated = migrated != 0
+	st.AgentDownloadSource = NormalizeAgentDownloadSource(st.AgentDownloadSource)
 	return &st, nil
 }
 
@@ -2563,10 +2580,12 @@ func (s *Store) SaveSettings(st *Settings) error {
 			listen_addr = ?,
 			public_base_url = ?,
 			chain_subscription_migrated = ?,
-			trusted_proxy_cidrs = ?
+			trusted_proxy_cidrs = ?,
+			agent_download_source = ?
 		WHERE id = 1`,
 		st.AdminPasswordHash, st.DefaultAgentToken, st.GRPCTimeoutSec, st.MaxConcurrency,
 		st.ListenAddr, st.PublicBaseURL, boolToInt(st.ChainSubscriptionMigrated), st.TrustedProxyCIDRs,
+		NormalizeAgentDownloadSource(st.AgentDownloadSource),
 	)
 	if err != nil {
 		return fmt.Errorf("保存系统设置失败：%w", err)

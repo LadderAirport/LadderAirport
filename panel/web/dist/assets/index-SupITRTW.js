@@ -1,0 +1,1 @@
+import{a8 as l,r as i,aa as c,j as d,e9 as n}from"./index-hBu6mkBv.js";const f=l({base:"field-error"}),e=({children:s,className:r,...a})=>{const o=i.useMemo(()=>f(),[]),t=c(r,o);return d.jsx(n,{"data-visible":!0,className:t,"data-slot":"field-error",...a,children:s})};e.displayName="HeroUI.FieldError";const p=Object.assign(e,{Root:e});export{p as F};

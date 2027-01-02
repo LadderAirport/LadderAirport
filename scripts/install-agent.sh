@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 一键安装 / 升级 / 卸载 ladder-agent（systemd）。
 # 默认从 GitHub Release 拉最新二进制。
+# LADDER_GITHUB_RELEASES 可指向同结构的镜像，例如 Panel 下载中转 https://panel.example.com/dl。
 #
 # 安装（从 Panel 节点页面复制命令；以下变量均必需）:
 #   sudo env LADDER_PANEL=https://panel.example.com LADDER_NODE_ID=... \

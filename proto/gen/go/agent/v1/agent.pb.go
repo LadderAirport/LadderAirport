@@ -2040,9 +2040,14 @@ type UpgradeAgentRequest struct {
 	// Optional direct download URL for the linux binary (skips GitHub resolution).
 	DownloadUrl string `protobuf:"bytes,3,opt,name=download_url,json=downloadUrl,proto3" json:"download_url,omitempty"`
 	// Optional expected SHA-256 hex of the binary.
-	Sha256        string `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Sha256 string `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// Optional GitHub-Releases-layout base that replaces GitHub, e.g.
+	// "https://panel.example.com/dl": the agent downloads
+	// <base>/download/<version>/<asset> and must verify it against
+	// <base>/download/<version>/SHA256SUMS.txt. Requires an explicit version.
+	ReleaseBaseUrl string `protobuf:"bytes,5,opt,name=release_base_url,json=releaseBaseUrl,proto3" json:"release_base_url,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UpgradeAgentRequest) Reset() {
@@ -2099,6 +2104,13 @@ func (x *UpgradeAgentRequest) GetDownloadUrl() string {
 func (x *UpgradeAgentRequest) GetSha256() string {
 	if x != nil {
 		return x.Sha256
+	}
+	return ""
+}
+
+func (x *UpgradeAgentRequest) GetReleaseBaseUrl() string {
+	if x != nil {
+		return x.ReleaseBaseUrl
 	}
 	return ""
 }
@@ -3347,12 +3359,13 @@ const file_agent_v1_agent_proto_rawDesc = "" +
 	"\x16ListInterfacesResponse\x12:\n" +
 	"\n" +
 	"interfaces\x18\x01 \x03(\v2\x1a.agent.v1.NetworkInterfaceR\n" +
-	"interfaces\"~\n" +
+	"interfaces\"\xa8\x01\n" +
 	"\x13UpgradeAgentRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12!\n" +
 	"\fdownload_url\x18\x03 \x01(\tR\vdownloadUrl\x12\x16\n" +
-	"\x06sha256\x18\x04 \x01(\tR\x06sha256\"\xa6\x01\n" +
+	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12(\n" +
+	"\x10release_base_url\x18\x05 \x01(\tR\x0ereleaseBaseUrl\"\xa6\x01\n" +
 	"\x14UpgradeAgentResponse\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +

@@ -374,6 +374,24 @@ type Settings struct {
 	// TrustedProxyCIDRs is a comma-separated list of proxy CIDRs whose
 	// X-Forwarded-Proto header is honored. Empty trusts no proxy.
 	TrustedProxyCIDRs string `json:"trusted_proxy_cidrs"`
+	// AgentDownloadSource is where install/upgrade commands fetch ladder-agent:
+	// "panel" relays GitHub Release assets through this Panel (default),
+	// "github" downloads directly from GitHub.
+	AgentDownloadSource string `json:"agent_download_source"`
+}
+
+// Agent download sources.
+const (
+	AgentDownloadPanel  = "panel"
+	AgentDownloadGitHub = "github"
+)
+
+// NormalizeAgentDownloadSource maps unknown values to the Panel relay.
+func NormalizeAgentDownloadSource(v string) string {
+	if strings.TrimSpace(v) == AgentDownloadGitHub {
+		return AgentDownloadGitHub
+	}
+	return AgentDownloadPanel
 }
 
 // SubscriptionNodeInbound identifies a single protocol+machine proxy instance

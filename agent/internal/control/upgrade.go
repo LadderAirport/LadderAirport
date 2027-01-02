@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,6 +43,10 @@ type UpgradeRequest struct {
 	Repo        string // owner/repo
 	DownloadURL string // optional direct URL
 	SHA256      string // optional hex digest
+	// ReleaseBase replaces GitHub with a mirror using the GitHub Releases
+	// layout (<base>/download/<tag>/<asset>), e.g. the Panel relay. The
+	// mirror's SHA256SUMS.txt is mandatory.
+	ReleaseBase string
 	// UpgradeDir overrides DefaultUpgradeDir (tests).
 	UpgradeDir string
 	// HTTPClient optional.
@@ -92,6 +97,18 @@ func StageAgentUpgrade(ctx context.Context, req UpgradeRequest) (*UpgradeResult,
 
 	url := strings.TrimSpace(req.DownloadURL)
 	resolvedVersion := version
+	releaseBase := ""
+	if url == "" && strings.TrimSpace(req.ReleaseBase) != "" {
+		base, err := normalizeReleaseBase(req.ReleaseBase)
+		if err != nil {
+			return nil, err
+		}
+		if version == "latest" {
+			return nil, status.Error(codes.InvalidArgument, "通过下载中转升级时必须指定版本")
+		}
+		releaseBase = base
+		url = fmt.Sprintf("%s/download/%s/ladder-agent-linux-%s", base, version, releaseArchSuffix())
+	}
 	if url == "" {
 		u, tag, err := resolveReleaseURL(ctx, client, repo, version)
 		if err != nil {
@@ -129,6 +146,13 @@ func StageAgentUpgrade(ctx context.Context, req UpgradeRequest) (*UpgradeResult,
 		if sum != want {
 			_ = os.Remove(tmpPath)
 			return nil, fmt.Errorf("SHA256 校验不匹配：实际 %s，预期 %s", sum, want)
+		}
+	} else if releaseBase != "" {
+		// Mirrors are only trusted through their checksum manifest.
+		sumsURL := fmt.Sprintf("%s/download/%s/SHA256SUMS.txt", releaseBase, resolvedVersion)
+		if err := verifyAgainstSums(ctx, client, sumsURL, asset, sum); err != nil {
+			_ = os.Remove(tmpPath)
+			return nil, err
 		}
 	} else if resolvedVersion != "" && resolvedVersion != "latest" {
 		// Best-effort: verify against SHA256SUMS.txt when present.
@@ -290,6 +314,20 @@ func fileSHA256(path string) (string, error) {
 
 func verifyAgainstReleaseSums(ctx context.Context, client *http.Client, repo, tag, asset, got string) error {
 	sumsURL := fmt.Sprintf("%s/%s/releases/download/%s/SHA256SUMS.txt", githubReleaseBase, repo, tag)
+	return verifyAgainstSums(ctx, client, sumsURL, asset, got)
+}
+
+// normalizeReleaseBase validates a mirror base URL and strips trailing slashes.
+func normalizeReleaseBase(raw string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := neturl.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", status.Error(codes.InvalidArgument, "下载中转地址无效："+raw)
+	}
+	return base, nil
+}
+
+func verifyAgainstSums(ctx context.Context, client *http.Client, sumsURL, asset, got string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil)
 	if err != nil {
 		return err

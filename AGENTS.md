@@ -60,6 +60,11 @@ cd web && npm test && npm run typecheck   # 前端测试和类型检查
 - 敏感凭据（DNS/ACME/FRPS 令牌）经 `secretstore` 加密后才能存库，不要存明文。
 - `nodeconfig` 负责把入站转换成节点的完整 sing-box 配置；`subscription` 负责订阅的解析、合并和渲染（Clash / sing-box / V2Ray 链接）。同一个协议的参数字段在这两处必须一致，`SingboxOutbound` 是单个节点客户端出站配置的标准写法。
 
+### MCP
+- `panel/internal/mcpserver` 是 `/mcp` 的唯一实现。工具通过进程内调用现有 REST handler 取数据，不要在这里另写业务逻辑或校验。
+- 工具返回的每个字段都必须经过 `projection.go` 的白名单投影；节点配置走 `redactConfig`。不要把 REST 响应原样返回。
+- 新增工具时，要把它加进 `panel/internal/api/mcp_test.go` 的凭据泄露测试；测试会检查每个已注册工具是否都被调用过。
+
 ### 用户准入
 `proxyuser` 包是凭据派生、协议支持判断、服务端 `users` 和客户端参数替换的唯一实现。节点配置（`nodeconfig.inboundUsers`）和订阅渲染（`applySubscriptionCredentials`）都调用它，不要在别处另写一套。准入范围由用户订阅的选择决定（`proxyuser.BuildPlan`）。详见 `docs/proxy-users.md`。
 
@@ -102,6 +107,7 @@ cd web && npm test && npm run typecheck   # 前端测试和类型检查
 - `docs/proxy-chains.md`：代理链（客户端组合）
 - `docs/proxy-users.md`：用户与协议准入
 - `docs/route-plans.md`：路由规则
+- `docs/mcp.md`：MCP 接入（API 令牌、工具、脱敏与审计）
 - `docs/node-dns.md`：节点 DNS
 - `docs/dns-acme.md`：DNS 自动解析与 ACME 证书
 - `docs/embedded-frps.md`：内嵌 FRPS

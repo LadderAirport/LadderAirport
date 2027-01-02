@@ -266,13 +266,8 @@ func (c *Client) DeleteProtocolCertificateGeneration(
 }
 
 // UpgradeAgent stages a new agent binary on the node for the root upgrade helper.
-func (c *Client) UpgradeAgent(ctx context.Context, version, repo, downloadURL, sha256 string) (*agentv1.UpgradeAgentResponse, error) {
-	return c.api.UpgradeAgent(c.withAuth(ctx), &agentv1.UpgradeAgentRequest{
-		Version:     version,
-		Repo:        repo,
-		DownloadUrl: downloadURL,
-		Sha256:      sha256,
-	})
+func (c *Client) UpgradeAgent(ctx context.Context, req *agentv1.UpgradeAgentRequest) (*agentv1.UpgradeAgentResponse, error) {
+	return c.api.UpgradeAgent(c.withAuth(ctx), req)
 }
 
 // GetNodeMetrics fetches system-level node metrics (CPU/memory/disk/network

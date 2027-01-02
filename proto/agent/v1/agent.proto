@@ -234,6 +234,11 @@ message UpgradeAgentRequest {
   string download_url = 3;
   // Optional expected SHA-256 hex of the binary.
   string sha256 = 4;
+  // Optional GitHub-Releases-layout base that replaces GitHub, e.g.
+  // "https://panel.example.com/dl": the agent downloads
+  // <base>/download/<version>/<asset> and must verify it against
+  // <base>/download/<version>/SHA256SUMS.txt. Requires an explicit version.
+  string release_base_url = 5;
 }
 
 message UpgradeAgentResponse {

@@ -22,6 +22,7 @@ import (
 	"github.com/ladderairport/panel/internal/dnsproviders"
 	"github.com/ladderairport/panel/internal/dnsreconcile"
 	"github.com/ladderairport/panel/internal/pki"
+	"github.com/ladderairport/panel/internal/releasecache"
 	"github.com/ladderairport/panel/internal/secretstore"
 	"github.com/ladderairport/panel/internal/store"
 	"github.com/ladderairport/panel/internal/subscription"
@@ -216,6 +217,7 @@ func main() {
 		DNSProviders: dnsRegistry,
 		ACME:         acmeService,
 		Uplink:       uplinkHub,
+		Releases:     releasecache.New(filepath.Join(filepath.Dir(*dbPath), "releases")),
 	}
 
 	addr := *listen

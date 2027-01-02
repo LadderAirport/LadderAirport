@@ -212,9 +212,8 @@ func (c *Client) DeleteProtocolCertificateGeneration(ctx context.Context, certif
 	return resp, nil
 }
 
-func (c *Client) UpgradeAgent(ctx context.Context, version, repo, downloadURL, sha256 string) (*agentv1.UpgradeAgentResponse, error) {
+func (c *Client) UpgradeAgent(ctx context.Context, req *agentv1.UpgradeAgentRequest) (*agentv1.UpgradeAgentResponse, error) {
 	resp := &agentv1.UpgradeAgentResponse{}
-	req := &agentv1.UpgradeAgentRequest{Version: version, Repo: repo, DownloadUrl: downloadURL, Sha256: sha256}
 	if err := c.unary(ctx, uplinkws.MethodUpgradeAgent, req, resp); err != nil {
 		return nil, err
 	}

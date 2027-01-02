@@ -182,12 +182,11 @@ const (
 	clashGroupSelect = "🚀 节点选择"
 	clashGroupDirect = "🎯 全球直连"
 	clashGroupLocal  = "本地"
-	clashHealthURL   = "https://www.gstatic.com/generate_204"
 )
 
 // RenderClash produces Clash / Mihomo YAML.
 // Template follows a standard CN split config, but expands external sources as
-// inlined proxies + per-source url-test groups on the panel (no proxy-providers).
+// inlined proxies + per-source select groups on the panel (no proxy-providers).
 func RenderClash(endpoints []ProxyEndpoint) ([]byte, error) {
 	return RenderClashWithRules(endpoints, nil)
 }
@@ -395,7 +394,7 @@ func clashRuleProviders() map[string]any {
 //
 //	🚀 节点选择 (select of per-source groups)
 //	🎯 全球直连 (DIRECT / 节点选择)
-//	one url-test group per source (本地 + each external source name)
+//	one select group per source (本地 + each external source name)
 //
 // No proxy-providers — all members are inlined proxy names.
 func clashProxyGroups(endpoints []ProxyEndpoint) []map[string]any {
@@ -436,13 +435,9 @@ func clashProxyGroups(endpoints []ProxyEndpoint) []map[string]any {
 
 	for _, g := range order {
 		groups = append(groups, map[string]any{
-			"name":      g,
-			"type":      "url-test",
-			"proxies":   members[g],
-			"url":       clashHealthURL,
-			"interval":  300,
-			"tolerance": 100,
-			"lazy":      true,
+			"name":    g,
+			"type":    "select",
+			"proxies": members[g],
 		})
 	}
 	return groups

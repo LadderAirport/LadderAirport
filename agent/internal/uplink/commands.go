@@ -164,15 +164,17 @@ func (c *Client) dispatchCommand(ctx context.Context, cmd pulledCommand) (string
 			Repo        string `json:"repo"`
 			DownloadURL string `json:"download_url"`
 			SHA256      string `json:"sha256"`
+			ReleaseBase string `json:"release_base_url"`
 		}
 		if err := decodePayload(cmd.Payload, &payload); err != nil {
 			return "", err
 		}
 		resp, err := ctrl.UpgradeAgent(ctx, &agentv1.UpgradeAgentRequest{
-			Version:     payload.Version,
-			Repo:        payload.Repo,
-			DownloadUrl: payload.DownloadURL,
-			Sha256:      payload.SHA256,
+			Version:        payload.Version,
+			Repo:           payload.Repo,
+			DownloadUrl:    payload.DownloadURL,
+			Sha256:         payload.SHA256,
+			ReleaseBaseUrl: payload.ReleaseBase,
 		})
 		if err != nil {
 			return "", err

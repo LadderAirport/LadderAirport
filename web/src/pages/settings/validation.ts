@@ -7,6 +7,7 @@ export type SettingsDraft = {
   listenAddr: string
   publicBase: string
   trustedProxies: string
+  relayDownloads: boolean
   newPassword: string
   confirmPassword: string
 }
@@ -21,6 +22,7 @@ export function draftFromSettings(settings: Settings): SettingsDraft {
     listenAddr: settings.listen_addr || '',
     publicBase: settings.public_base_url || '',
     trustedProxies: (settings.trusted_proxy_cidrs || '').split(',').map((s) => s.trim()).filter(Boolean).join('\n'),
+    relayDownloads: settings.agent_download_source !== 'github',
     newPassword: '',
     confirmPassword: '',
   }

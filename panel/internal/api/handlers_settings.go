@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/ladderairport/panel/internal/store"
 )
 
 // normalizeCIDRList validates and normalizes a comma-separated CIDR list.
@@ -41,7 +43,9 @@ type putSettingsBody struct {
 	ListenAddr        *string `json:"listen_addr"`
 	PublicBaseURL     *string `json:"public_base_url"`
 	TrustedProxyCIDRs *string `json:"trusted_proxy_cidrs"`
-	NewPassword       *string `json:"new_password"`
+	// AgentDownloadSource is "panel" or "github".
+	AgentDownloadSource *string `json:"agent_download_source"`
+	NewPassword         *string `json:"new_password"`
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +89,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st.TrustedProxyCIDRs = normalized
+	}
+	if body.AgentDownloadSource != nil {
+		v := strings.TrimSpace(*body.AgentDownloadSource)
+		if v != store.AgentDownloadPanel && v != store.AgentDownloadGitHub {
+			writeError(w, http.StatusBadRequest, "agent_download_source 只能是 panel 或 github")
+			return
+		}
+		st.AgentDownloadSource = v
 	}
 	if body.NewPassword != nil {
 		if *body.NewPassword == "" {

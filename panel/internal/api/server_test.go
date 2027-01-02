@@ -82,8 +82,9 @@ func (m *mockRPC) Stop(_ context.Context) (*agentv1.StopResponse, error) {
 }
 
 type mockLive struct {
-	pingOK    bool
-	metricsOK bool
+	pingOK      bool
+	metricsOK   bool
+	lastUpgrade *agentv1.UpgradeAgentRequest
 }
 
 func (m *mockLive) Close() error { return nil }
@@ -150,11 +151,12 @@ func (m *mockLive) ListInterfaces(_ context.Context) (*agentv1.ListInterfacesRes
 	}, nil
 }
 
-func (m *mockLive) UpgradeAgent(_ context.Context, version, repo, downloadURL, sha256 string) (*agentv1.UpgradeAgentResponse, error) {
+func (m *mockLive) UpgradeAgent(_ context.Context, req *agentv1.UpgradeAgentRequest) (*agentv1.UpgradeAgentResponse, error) {
+	m.lastUpgrade = req
 	return &agentv1.UpgradeAgentResponse{
 		Ok:              true,
 		Message:         "staged; waiting for upgrade helper to apply and restart",
-		Version:         version,
+		Version:         req.GetVersion(),
 		StagedPath:      "/var/lib/ladder-agent/upgrade/ladder-agent-linux-amd64",
 		PreviousVersion: "v0.0.0-test",
 	}, nil
@@ -167,6 +169,13 @@ func (m *mockLive) StreamLogs(_ context.Context, _ string, _ int32) (agentv1.Age
 }
 
 func newTestServer(t *testing.T, dial batch.DialFunc, live api.LiveDialFunc) (*httptest.Server, *http.Client, *store.Store) {
+	t.Helper()
+	return newTestServerWith(t, dial, live, nil)
+}
+
+// newTestServerWith is newTestServer with a hook to adjust the api.Server
+// before its handler is built.
+func newTestServerWith(t *testing.T, dial batch.DialFunc, live api.LiveDialFunc, configure func(*api.Server)) (*httptest.Server, *http.Client, *store.Store) {
 	t.Helper()
 	st := openTestStore(t)
 	if err := api.EnsureAdminPassword(st); err != nil {
@@ -219,6 +228,9 @@ func newTestServer(t *testing.T, dial batch.DialFunc, live api.LiveDialFunc) (*h
 		Secrets:      secrets,
 		DNSProviders: dnsRegistry,
 		ACME:         &acmeservice.Service{Secrets: secrets},
+	}
+	if configure != nil {
+		configure(srv)
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)

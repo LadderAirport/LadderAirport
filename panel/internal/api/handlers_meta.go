@@ -47,14 +47,20 @@ var (
 // GET /api/v1/meta
 func (s *Server) handleGetMeta(w http.ResponseWriter, r *http.Request) {
 	tag, src, checked := resolveRecommendedAgentVersion()
+	rel := s.agentReleaseFor(tag, "")
+	upgradeVer := tag
+	if rel.Base != "" {
+		upgradeVer = rel.Tag
+	}
 	writeJSON(w, http.StatusOK, Meta{
 		PanelVersion:            version.Version,
 		PanelCommit:             version.Commit,
 		RecommendedAgentVersion: tag,
 		AgentUpgradeCommand: buildUpgradeCommand(installCommandOpts{
-			AgentVersion: tag,
+			AgentVersion: upgradeVer,
+			ReleaseBase:  rel.Base,
 		}),
-		AgentUninstallCommand: buildUninstallCommand(installCommandOpts{}, false),
+		AgentUninstallCommand: buildUninstallCommand(installCommandOpts{ReleaseBase: rel.Base, AgentVersion: rel.Tag}, false),
 		Source:                src,
 		CheckedAtUnix:         checked,
 	})
